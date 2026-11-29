@@ -420,10 +420,10 @@ describe("becoming another account", () => {
     });
 
     /** A first login the signer is still asking about. */
-    function loginStillAsking(pubkey: string) {
+    function loginStillAsking(pubkey: string, pend = (p: typeof pending) => void (pending = p)) {
       const b = bunker(pubkey, () => Promise.reject(new Error("not used")));
       b.blockUntilReady = () => new Promise((resolve, reject) => {
-        pending = { resolve: () => resolve({ pubkey }), reject };
+        pend({ resolve: () => resolve({ pubkey }), reject });
       });
       spy.mockReturnValueOnce(b as never);
       const login = useUserStore.getState().loginWithRemoteSigner("bunker://late");
@@ -460,6 +460,64 @@ describe("becoming another account", () => {
       await login;
       expect(useUserStore.getState().pubkey).toBe(LATE);
       expect(ndk.signer).toBeDefined();
+    });
+
+    // The dialog closed on one login and opened on another, both still asked about.
+    describe("two logins at once", () => {
+      const LATER = "4d".repeat(32);
+      let first: typeof pending, second: typeof pending;
+      let logins: Promise<unknown>[];
+      beforeEach(() => {
+        logins = [loginStillAsking(LATE, (p) => void (first = p)), loginStillAsking(LATER, (p) => void (second = p))];
+      });
+
+      for (const order of ["older first", "newer first"] as const) {
+        it(`the newer one is signed in, approved ${order}, and the older is kept`, async () => {
+          const both = order === "older first" ? [0, 1] : [1, 0];
+          for (const i of both) {
+            [first, second][i].resolve();
+            await logins[i];
+          }
+          expect(useUserStore.getState().pubkey).toBe(LATER);
+          expect(useUserStore.getState().accounts.map((a) => a.pubkey)).toEqual(expect.arrayContaining([LATE, LATER]));
+        });
+      }
+
+      it("the older one is signed in when the newer is refused", async () => {
+        second.reject("Not authorized");
+        await logins[1];
+        first.resolve();
+        await logins[0];
+        expect(useUserStore.getState().pubkey).toBe(LATE);
+      });
+
+      it("the older one's refusal is not shown as the newer one's", async () => {
+        first.reject("Not authorized");
+        await logins[0];
+        expect(useUserStore.getState().loginError).toBeNull();
+      });
+    });
+
+    it("a login begun during a switch that then fails leaves the switch alone", async () => {
+      const slow = useUserStore.getState().switchAccount(ASKING);
+      const reconnect = pending;
+      const login = loginStillAsking(LATE);
+      pending.reject("Not authorized");
+      await login;
+      reconnect.resolve();
+      await slow;
+      expect(useUserStore.getState().pubkey).toBe(ASKING);
+    });
+
+    it("a login begun during a switch wins over it", async () => {
+      const slow = useUserStore.getState().switchAccount(ASKING);
+      const reconnect = pending;
+      const login = loginStillAsking(LATE);
+      pending.resolve();
+      await login;
+      reconnect.resolve();
+      await slow;
+      expect(useUserStore.getState().pubkey).toBe(LATE);
     });
 
     it("a login refused late says nothing to the account the user went on to", async () => {

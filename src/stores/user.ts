@@ -164,17 +164,33 @@ async function withApprovalNotice<T>(connect: (onApproval: () => void) => Promis
 }
 
 /**
- * Counts the times someone else was asked for: a switch begun, a sign-in, a
- * sign-out. A reconnect waits for a signer, over a minute when that signer asks
- * a person, and whoever was asked for since then is who stays.
+ * Who stays when waits overlap. A reconnect or a bunker login waits for a
+ * signer, over a minute when that signer asks a person, and whoever was asked
+ * for last is who stays, not whichever wait ends last.
+ *
+ * Every request takes a place in the order when it is made. A switch, a sign-out
+ * or a sign-in with a key is decided there and then: the account before is left.
+ * A bunker login is decided only when its signer says yes, since one that fails
+ * must leave everything else alone. A wait that ends behind a decided request
+ * is stale.
  */
-let _identityAsked = 0;
-/** Who was asked for last: an account, or nobody after a sign-out. */
+let _lastRequest = 0;
+let _decided = 0;
+/** Who the decided request was for: an account, or nobody after a sign-out. */
 let _identityWanted: string | null = null;
 
-function askFor(pubkey: string | null): number {
+function takePlace(): number {
+  return ++_lastRequest;
+}
+
+function decide(place: number, pubkey: string | null): number {
   _identityWanted = pubkey;
-  return ++_identityAsked;
+  return (_decided = place);
+}
+
+/** A request decided as it is made. */
+function askFor(pubkey: string | null): number {
+  return decide(takePlace(), pubkey);
 }
 
 function loadSavedAccounts(): SavedAccount[] {
@@ -417,7 +433,7 @@ export function useCanSign(): boolean {
 
 /** What `restoreSession` does: sign in with what this computer saved, if anything. */
 async function restoreSavedSession(set: (next: Partial<UserState>) => void, get: () => UserState): Promise<void> {
-  const asked = _identityAsked;
+  const place = takePlace();
   // Pre-populate signer cache for ALL nsec accounts so switchAccount
   // always hits the fast path (no keychain round-trip on every switch).
   const accounts = get().accounts;
@@ -470,7 +486,7 @@ async function restoreSavedSession(set: (next: Partial<UserState>) => void, get:
     if (cachedSigner) {
       try {
         await withApprovalNotice((onApproval) => reconnectWithTimeout(cachedSigner, { onApproval }));
-        if (asked !== _identityAsked) return;
+        if (place < _decided) return;
         getNDK().signer = cachedSigner;
         const npub = nip19.npubEncode(savedPubkey);
         set({ pubkey: savedPubkey, npub, profile: profileOnBecoming(savedPubkey), loggedIn: true, loginError: null });
@@ -489,7 +505,7 @@ async function restoreSavedSession(set: (next: Partial<UserState>) => void, get:
         // logged out — and say why, so the user isn't left guessing at a
         // sidebar that quietly dropped half its items (#47).
         debug.warn("Failed to restore NIP-46 session:", err);
-        if (asked !== _identityAsked) return;
+        if (place < _decided) return;
         const npub = nip19.npubEncode(savedPubkey);
         // Read-only from here.
         getNDK().signer = undefined;
@@ -689,7 +705,7 @@ export const useUserStore = create<UserState>((set, get) => ({
   },
 
   loginWithRemoteSigner: async (bunkerUri: string) => {
-    const asked = _identityAsked;
+    const place = takePlace();
     try {
       set({ loginError: null });
 
@@ -715,13 +731,13 @@ export const useUserStore = create<UserState>((set, get) => ({
       // Approved after the user went on to another account, or signed out. They
       // stay where they are, but the approval is kept: the link has been used
       // up, and a dropped login would need a new one.
-      if (asked !== _identityAsked && _identityWanted !== pubkey) {
+      if (place < _decided && _identityWanted !== pubkey) {
         set({ accounts });
         useToastStore.getState().addToast(`${shortNpub(pubkey)} is added. Switch to it from the account menu.`, "success");
         return;
       }
 
-      askFor(pubkey);
+      decide(Math.max(place, _decided), pubkey);
       ndk.signer = signer;
       // As for a key: not under the last account's name on its relays.
       if (get().pubkey !== pubkey) dropAuthenticatedSessions();
@@ -748,8 +764,8 @@ export const useUserStore = create<UserState>((set, get) => ({
       // "undefined", and don't pass the bunker's own wording straight through
       // when we can say something the user can act on. See
       // explainBunkerConnectError.
-      // Not to whoever the user went on to since: it was not their login.
-      if (asked === _identityAsked) set({ loginError: explainBunkerConnectError(err) });
+      // Not once the user has gone on to something else: it was not about that.
+      if (place === _lastRequest) set({ loginError: explainBunkerConnectError(err) });
     }
   },
 
@@ -781,7 +797,7 @@ export const useUserStore = create<UserState>((set, get) => ({
   },
 
   switchAccount: async (pubkey: string) => {
-    const asked = askFor(pubkey);
+    const place = askFor(pubkey);
     // Clear signer immediately — no window where old account could sign
     getNDK().signer = undefined;
     // Clearing the signer is not enough once NIP-42 is in play. AUTH binds an
@@ -796,7 +812,7 @@ export const useUserStore = create<UserState>((set, get) => ({
     if (cachedNip46) {
       try {
         await withApprovalNotice((onApproval) => reconnectWithTimeout(cachedNip46, { onApproval }));
-        if (asked !== _identityAsked) return;
+        if (place < _decided) return;
         getNDK().signer = cachedNip46;
         const account = get().accounts.find((a) => a.pubkey === pubkey);
         const npub = account?.npub ?? nip19.npubEncode(pubkey);
@@ -814,7 +830,7 @@ export const useUserStore = create<UserState>((set, get) => ({
         return;
       } catch (err) {
         debug.warn("NIP-46 signer reconnect failed during switch:", err);
-        if (asked !== _identityAsked) return;
+        if (place < _decided) return;
       }
     }
 
