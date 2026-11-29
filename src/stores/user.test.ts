@@ -498,6 +498,77 @@ describe("becoming another account", () => {
       });
     });
 
+    for (const end of ["approved", "refused"] as const) {
+      it(`a login that came through keeps its signer when the switch to that account is ${end} after it`, async () => {
+        const login = loginStillAsking(ASKING);
+        const fresh = pending;
+        const slow = useUserStore.getState().switchAccount(ASKING);
+        fresh.resolve();
+        await login;
+        const signer = ndk.signer;
+        expect(signer).toBeDefined();
+        if (end === "approved") pending.resolve();
+        else pending.reject("Not authorized");
+        await slow;
+        expect(ndk.signer).toBe(signer);
+        expect(useUserStore.getState()).toMatchObject({ pubkey: ASKING, loggedIn: true, loginError: null });
+      });
+    }
+
+    it("and a newer login than that switch still wins", async () => {
+      const login = loginStillAsking(ASKING);
+      const fresh = pending;
+      const slow = useUserStore.getState().switchAccount(ASKING);
+      const reconnect = pending;
+      const newer = loginStillAsking(LATE);
+      fresh.resolve();
+      await login;
+      pending.resolve();
+      await newer;
+      reconnect.reject("Not authorized");
+      await slow;
+      expect(useUserStore.getState()).toMatchObject({ pubkey: LATE, loggedIn: true });
+    });
+
+    for (const answer of ["nothing", "an error"] as const) {
+      it(`a switch whose keychain answers ${answer} late leaves the account signed in since`, async () => {
+        const D = "dd".repeat(32);
+        useUserStore.setState({ accounts: [...useUserStore.getState().accounts, { pubkey: D, npub: "npub1d", loginType: "nsec" }] });
+        let answerKeychain = () => {};
+        vi.mocked(invoke).mockImplementation((cmd: string) => cmd !== "load_nsec" ? Promise.resolve(null) : new Promise((resolve, reject) => {
+          answerKeychain = () => (answer === "nothing" ? resolve(null) : reject(new Error("locked")));
+        }));
+        const slow = useUserStore.getState().switchAccount(D);
+        await useUserStore.getState().switchAccount(QUICK);
+        const signer = ndk.signer;
+        answerKeychain();
+        await slow;
+        expect(useUserStore.getState()).toMatchObject({ pubkey: QUICK, loggedIn: true });
+        expect(ndk.signer).toBe(signer);
+      });
+    }
+
+    it("a restore whose keychain answers late leaves the account signed in since", async () => {
+      const D = "dd".repeat(32);
+      useUserStore.setState({ accounts: [...useUserStore.getState().accounts, { pubkey: D, npub: "npub1d", loginType: "nsec" }] });
+      localStorage.setItem("wrystr_pubkey", D);
+      localStorage.setItem("wrystr_login_type", "nsec");
+      let answerKeychain = () => {};
+      vi.mocked(invoke).mockImplementation((cmd: string) => cmd !== "load_nsec" ? Promise.resolve(null) : new Promise((resolve) => {
+        answerKeychain = () => resolve(NDKPrivateKeySigner.generate().nsec);
+      }));
+      const restore = useUserStore.getState().restoreSession();
+      await useUserStore.getState().switchAccount(QUICK);
+      const signer = ndk.signer;
+      // What restore reads once it has the keys.
+      localStorage.setItem("wrystr_pubkey", D);
+      localStorage.setItem("wrystr_login_type", "nsec");
+      answerKeychain();
+      await restore;
+      expect(useUserStore.getState().pubkey).toBe(QUICK);
+      expect(ndk.signer).toBe(signer);
+    });
+
     it("a login begun during a switch that then fails leaves the switch alone", async () => {
       const slow = useUserStore.getState().switchAccount(ASKING);
       const reconnect = pending;

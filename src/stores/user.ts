@@ -171,11 +171,17 @@ async function withApprovalNotice<T>(connect: (onApproval: () => void) => Promis
  * Every request takes a place in the order when it is made. A switch, a sign-out
  * or a sign-in with a key is decided there and then: the account before is left.
  * A bunker login is decided only when its signer says yes, since one that fails
- * must leave everything else alone. A wait that ends behind a decided request
- * is stale.
+ * must leave everything else alone.
+ *
+ * A bunker login that ends behind a decided request is kept and goes no further
+ * (`_decided`). A switch or a restore is over as soon as anything has been
+ * decided since it began (`_decisions`), also for the same account: a login to
+ * it that came through has the working signer, and the old one's failure must
+ * not take that away.
  */
 let _lastRequest = 0;
 let _decided = 0;
+let _decisions = 0;
 /** Who the decided request was for: an account, or nobody after a sign-out. */
 let _identityWanted: string | null = null;
 
@@ -183,9 +189,11 @@ function takePlace(): number {
   return ++_lastRequest;
 }
 
+/** Returns the count of decisions, this one included: while it stands, nothing has been decided since. */
 function decide(place: number, pubkey: string | null): number {
   _identityWanted = pubkey;
-  return (_decided = place);
+  _decided = place;
+  return ++_decisions;
 }
 
 /** A request decided as it is made. */
@@ -433,7 +441,7 @@ export function useCanSign(): boolean {
 
 /** What `restoreSession` does: sign in with what this computer saved, if anything. */
 async function restoreSavedSession(set: (next: Partial<UserState>) => void, get: () => UserState): Promise<void> {
-  const place = takePlace();
+  const decision = _decisions;
   // Pre-populate signer cache for ALL nsec accounts so switchAccount
   // always hits the fast path (no keychain round-trip on every switch).
   const accounts = get().accounts;
@@ -471,6 +479,9 @@ async function restoreSavedSession(set: (next: Partial<UserState>) => void, get:
     }
   }
 
+  // Signed in, or out, while the keychain was being read.
+  if (decision !== _decisions) return;
+
   // Now restore the active account
   const savedPubkey = localStorage.getItem("wrystr_pubkey");
   const savedLoginType = localStorage.getItem("wrystr_login_type");
@@ -486,7 +497,7 @@ async function restoreSavedSession(set: (next: Partial<UserState>) => void, get:
     if (cachedSigner) {
       try {
         await withApprovalNotice((onApproval) => reconnectWithTimeout(cachedSigner, { onApproval }));
-        if (place < _decided) return;
+        if (decision !== _decisions) return;
         getNDK().signer = cachedSigner;
         const npub = nip19.npubEncode(savedPubkey);
         set({ pubkey: savedPubkey, npub, profile: profileOnBecoming(savedPubkey), loggedIn: true, loginError: null });
@@ -505,7 +516,7 @@ async function restoreSavedSession(set: (next: Partial<UserState>) => void, get:
         // logged out — and say why, so the user isn't left guessing at a
         // sidebar that quietly dropped half its items (#47).
         debug.warn("Failed to restore NIP-46 session:", err);
-        if (place < _decided) return;
+        if (decision !== _decisions) return;
         const npub = nip19.npubEncode(savedPubkey);
         // Read-only from here.
         getNDK().signer = undefined;
@@ -797,7 +808,7 @@ export const useUserStore = create<UserState>((set, get) => ({
   },
 
   switchAccount: async (pubkey: string) => {
-    const place = askFor(pubkey);
+    const decision = askFor(pubkey);
     // Clear signer immediately — no window where old account could sign
     getNDK().signer = undefined;
     // Clearing the signer is not enough once NIP-42 is in play. AUTH binds an
@@ -812,7 +823,7 @@ export const useUserStore = create<UserState>((set, get) => ({
     if (cachedNip46) {
       try {
         await withApprovalNotice((onApproval) => reconnectWithTimeout(cachedNip46, { onApproval }));
-        if (place < _decided) return;
+        if (decision !== _decisions) return;
         getNDK().signer = cachedNip46;
         const account = get().accounts.find((a) => a.pubkey === pubkey);
         const npub = account?.npub ?? nip19.npubEncode(pubkey);
@@ -830,7 +841,7 @@ export const useUserStore = create<UserState>((set, get) => ({
         return;
       } catch (err) {
         debug.warn("NIP-46 signer reconnect failed during switch:", err);
-        if (place < _decided) return;
+        if (decision !== _decisions) return;
       }
     }
 
@@ -860,12 +871,14 @@ export const useUserStore = create<UserState>((set, get) => ({
     let succeeded = false;
     try {
       const nsec = await invoke<string | null>("load_nsec", { pubkey });
+      if (decision !== _decisions) return;
       if (nsec) {
         await get().loginWithNsec(nsec);
         succeeded = !!getNDK().signer;
       }
     } catch (err) {
       debug.warn("Keychain load failed during account switch:", err);
+      if (decision !== _decisions) return;
     }
     if (!succeeded) {
       const account = get().accounts.find((a) => a.pubkey === pubkey);
