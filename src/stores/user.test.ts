@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
+import { NDKNip46Signer, NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 
 // user.ts reaches into most of the app on every login path; none of that is
 // under test here, so stub it all out and keep the assertions on the account
@@ -350,6 +350,270 @@ describe("becoming another account", () => {
     expect(useUserStore.getState().loggedIn).toBe(false);
     expect(ndk.signer).toBeUndefined();
     expect(rechallenged).toHaveBeenCalledTimes(2); // when it began, and when it ended
+  });
+
+  // A reconnect waits for a signer, and for a person when the signer asks one.
+  // Whoever was asked for since is who stays, however that wait ends.
+  describe("while a remote signer is asking its user", () => {
+    const ASKING = "1a".repeat(32);
+    const QUICK = "2b".repeat(32);
+    let pending: { resolve: () => void; reject: (err: unknown) => void };
+    let ask: () => void;
+    let spy: ReturnType<typeof vi.spyOn>;
+    const approval = () => useToastStore.getState().toasts.filter((t) => t.key === "nip46-approval").length;
+
+    /** Takes the first connect, which is the login; `later` is what reconnects get. */
+    function bunker(pubkey: string, later: () => Promise<unknown>) {
+      let calls = 0;
+      const listeners = new Set<() => void>();
+      return {
+        secret: undefined,
+        rpc: {},
+        localSigner: { privateKey: "aa".repeat(32) },
+        on: (_: string, fn: () => void) => void listeners.add(fn),
+        off: (_: string, fn: () => void) => void listeners.delete(fn),
+        ask: () => listeners.forEach((fn) => fn()),
+        blockUntilReady: () => (calls++ === 0 ? Promise.resolve({ pubkey }) : later()),
+        toPayload: () => "{}",
+      };
+    }
+
+    beforeEach(async () => {
+      const asking = bunker(ASKING, () => new Promise((resolve, reject) => {
+        pending = { resolve: () => resolve({ pubkey: ASKING }), reject };
+      }));
+      ask = asking.ask;
+      const quick = bunker(QUICK, () => Promise.resolve({ pubkey: QUICK }));
+      spy = vi.spyOn(NDKNip46Signer, "bunker").mockReturnValueOnce(asking as never).mockReturnValueOnce(quick as never);
+      await useUserStore.getState().loginWithRemoteSigner("bunker://asking");
+      await useUserStore.getState().loginWithRemoteSigner("bunker://quick");
+    });
+    afterEach(() => spy.mockRestore());
+
+    for (const end of ["approved", "refused"] as const) {
+      it(`an account switched to since then stays when it is ${end} late`, async () => {
+        const slow = useUserStore.getState().switchAccount(ASKING);
+        ask();
+        expect(approval()).toBe(1);
+        await useUserStore.getState().switchAccount(QUICK);
+        const signer = ndk.signer;
+        // Still being asked: the notice is not the other connection's to take down.
+        expect(approval()).toBe(1);
+
+        if (end === "approved") pending.resolve();
+        else pending.reject("Not authorized");
+        await slow;
+        expect(useUserStore.getState().pubkey).toBe(QUICK);
+        expect(useUserStore.getState().loggedIn).toBe(true);
+        expect(ndk.signer).toBe(signer);
+        expect(approval()).toBe(0);
+      });
+    }
+
+    it("a sign-out since then stays a sign-out", async () => {
+      const slow = useUserStore.getState().switchAccount(ASKING);
+      useUserStore.getState().logout();
+      pending.resolve();
+      await slow;
+      expect(useUserStore.getState().pubkey).toBeNull();
+      expect(ndk.signer).toBeUndefined();
+    });
+
+    /** A first login the signer is still asking about. */
+    function loginStillAsking(pubkey: string, pend = (p: typeof pending) => void (pending = p)) {
+      const b = bunker(pubkey, () => Promise.reject(new Error("not used")));
+      b.blockUntilReady = () => new Promise((resolve, reject) => {
+        pend({ resolve: () => resolve({ pubkey }), reject });
+      });
+      spy.mockReturnValueOnce(b as never);
+      const login = useUserStore.getState().loginWithRemoteSigner("bunker://late");
+      b.ask();
+      return login;
+    }
+    const LATE = "3c".repeat(32);
+    const toasts = () => useToastStore.getState().toasts.map((t) => t.message).join("\n");
+
+    for (const then of ["switches account", "signs out"] as const) {
+      it(`a login approved after the user ${then} is added to the list and goes no further`, async () => {
+        const login = loginStillAsking(LATE);
+        if (then === "signs out") useUserStore.getState().logout();
+        else await useUserStore.getState().switchAccount(QUICK);
+        const { pubkey, loggedIn } = useUserStore.getState();
+        const signer = ndk.signer;
+
+        pending.resolve();
+        await login;
+        expect(useUserStore.getState()).toMatchObject({ pubkey, loggedIn });
+        expect(ndk.signer).toBe(signer);
+        expect(localStorage.getItem("wrystr_pubkey")).toBe(pubkey);
+        expect(useUserStore.getState().accounts.find((a) => a.pubkey === LATE)?.loginType).toBe("remote-signer");
+        expect(localStorage.getItem("wrystr_accounts")).toContain(LATE);
+        expect(toasts()).toMatch(/is added\. Switch to it from the account menu\./);
+      });
+    }
+
+    it("a login approved late for the account the user is on takes over: nobody is moved", async () => {
+      const login = loginStillAsking(LATE);
+      await useUserStore.getState().loginWithPubkey(LATE);
+      expect(ndk.signer).toBeUndefined();
+      pending.resolve();
+      await login;
+      expect(useUserStore.getState().pubkey).toBe(LATE);
+      expect(ndk.signer).toBeDefined();
+    });
+
+    // The dialog closed on one login and opened on another, both still asked about.
+    describe("two logins at once", () => {
+      const LATER = "4d".repeat(32);
+      let first: typeof pending, second: typeof pending;
+      let logins: Promise<unknown>[];
+      beforeEach(() => {
+        logins = [loginStillAsking(LATE, (p) => void (first = p)), loginStillAsking(LATER, (p) => void (second = p))];
+      });
+
+      for (const order of ["older first", "newer first"] as const) {
+        it(`the newer one is signed in, approved ${order}, and the older is kept`, async () => {
+          const both = order === "older first" ? [0, 1] : [1, 0];
+          for (const i of both) {
+            [first, second][i].resolve();
+            await logins[i];
+          }
+          expect(useUserStore.getState().pubkey).toBe(LATER);
+          expect(useUserStore.getState().accounts.map((a) => a.pubkey)).toEqual(expect.arrayContaining([LATE, LATER]));
+        });
+      }
+
+      it("the older one is signed in when the newer is refused", async () => {
+        second.reject("Not authorized");
+        await logins[1];
+        first.resolve();
+        await logins[0];
+        expect(useUserStore.getState().pubkey).toBe(LATE);
+      });
+
+      it("the older one's refusal is not shown as the newer one's", async () => {
+        first.reject("Not authorized");
+        await logins[0];
+        expect(useUserStore.getState().loginError).toBeNull();
+      });
+    });
+
+    for (const end of ["approved", "refused"] as const) {
+      it(`a login that came through keeps its signer when the switch to that account is ${end} after it`, async () => {
+        const login = loginStillAsking(ASKING);
+        const fresh = pending;
+        const slow = useUserStore.getState().switchAccount(ASKING);
+        fresh.resolve();
+        await login;
+        const signer = ndk.signer;
+        expect(signer).toBeDefined();
+        if (end === "approved") pending.resolve();
+        else pending.reject("Not authorized");
+        await slow;
+        expect(ndk.signer).toBe(signer);
+        expect(useUserStore.getState()).toMatchObject({ pubkey: ASKING, loggedIn: true, loginError: null });
+      });
+    }
+
+    it("and a newer login than that switch still wins", async () => {
+      const login = loginStillAsking(ASKING);
+      const fresh = pending;
+      const slow = useUserStore.getState().switchAccount(ASKING);
+      const reconnect = pending;
+      const newer = loginStillAsking(LATE);
+      fresh.resolve();
+      await login;
+      pending.resolve();
+      await newer;
+      reconnect.reject("Not authorized");
+      await slow;
+      expect(useUserStore.getState()).toMatchObject({ pubkey: LATE, loggedIn: true });
+    });
+
+    for (const answer of ["nothing", "an error"] as const) {
+      it(`a switch whose keychain answers ${answer} late leaves the account signed in since`, async () => {
+        const D = "dd".repeat(32);
+        useUserStore.setState({ accounts: [...useUserStore.getState().accounts, { pubkey: D, npub: "npub1d", loginType: "nsec" }] });
+        let answerKeychain = () => {};
+        vi.mocked(invoke).mockImplementation((cmd: string) => cmd !== "load_nsec" ? Promise.resolve(null) : new Promise((resolve, reject) => {
+          answerKeychain = () => (answer === "nothing" ? resolve(null) : reject(new Error("locked")));
+        }));
+        const slow = useUserStore.getState().switchAccount(D);
+        await useUserStore.getState().switchAccount(QUICK);
+        const signer = ndk.signer;
+        answerKeychain();
+        await slow;
+        expect(useUserStore.getState()).toMatchObject({ pubkey: QUICK, loggedIn: true });
+        expect(ndk.signer).toBe(signer);
+      });
+    }
+
+    it("a restore whose keychain answers late leaves the account signed in since", async () => {
+      const D = "dd".repeat(32);
+      useUserStore.setState({ accounts: [...useUserStore.getState().accounts, { pubkey: D, npub: "npub1d", loginType: "nsec" }] });
+      localStorage.setItem("wrystr_pubkey", D);
+      localStorage.setItem("wrystr_login_type", "nsec");
+      let answerKeychain = () => {};
+      vi.mocked(invoke).mockImplementation((cmd: string) => cmd !== "load_nsec" ? Promise.resolve(null) : new Promise((resolve) => {
+        answerKeychain = () => resolve(NDKPrivateKeySigner.generate().nsec);
+      }));
+      const restore = useUserStore.getState().restoreSession();
+      await useUserStore.getState().switchAccount(QUICK);
+      const signer = ndk.signer;
+      // What restore reads once it has the keys.
+      localStorage.setItem("wrystr_pubkey", D);
+      localStorage.setItem("wrystr_login_type", "nsec");
+      answerKeychain();
+      await restore;
+      expect(useUserStore.getState().pubkey).toBe(QUICK);
+      expect(ndk.signer).toBe(signer);
+    });
+
+    it("a login begun during a switch that then fails leaves the switch alone", async () => {
+      const slow = useUserStore.getState().switchAccount(ASKING);
+      const reconnect = pending;
+      const login = loginStillAsking(LATE);
+      pending.reject("Not authorized");
+      await login;
+      reconnect.resolve();
+      await slow;
+      expect(useUserStore.getState().pubkey).toBe(ASKING);
+    });
+
+    it("a login begun during a switch wins over it", async () => {
+      const slow = useUserStore.getState().switchAccount(ASKING);
+      const reconnect = pending;
+      const login = loginStillAsking(LATE);
+      pending.resolve();
+      await login;
+      reconnect.resolve();
+      await slow;
+      expect(useUserStore.getState().pubkey).toBe(LATE);
+    });
+
+    it("a login refused late says nothing to the account the user went on to", async () => {
+      const login = loginStillAsking(LATE);
+      await useUserStore.getState().switchAccount(QUICK);
+      pending.reject("Not authorized");
+      await login;
+      expect(useUserStore.getState().loginError).toBeNull();
+      expect(useUserStore.getState().pubkey).toBe(QUICK);
+    });
+
+    it("a login approved late with nobody else asked for signs in", async () => {
+      const login = loginStillAsking(LATE);
+      pending.resolve();
+      await login;
+      expect(useUserStore.getState().pubkey).toBe(LATE);
+    });
+
+    it("with nobody else asked for, the switch lands", async () => {
+      const slow = useUserStore.getState().switchAccount(ASKING);
+      pending.resolve();
+      await slow;
+      expect(useUserStore.getState().pubkey).toBe(ASKING);
+      expect(useUserStore.getState().loggedIn).toBe(true);
+    });
   });
 
   // What is subscribed to after signing out went into that account's list,

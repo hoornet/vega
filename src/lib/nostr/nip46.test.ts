@@ -1,7 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import type { NDKNip46Signer } from "@nostr-dev-kit/ndk";
 import {
   connectWithTimeout,
+  reconnectWithTimeout,
+  NIP46_APPROVAL_TIMEOUT_MS,
   acceptSecretEchoAsAck,
   forgetPendingClientKey,
   pendingClientKeyFor,
@@ -22,6 +24,17 @@ function fakeSigner(secret: string | null, parsed: unknown) {
 }
 
 const anyEvent = {} as never;
+
+/** The emitter half of a signer: what `connectOnce` listens to. */
+function emitter() {
+  const listeners = new Set<() => void>();
+  return {
+    on: (_: string, fn: () => void) => void listeners.add(fn),
+    off: (_: string, fn: () => void) => void listeners.delete(fn),
+    askUser: () => listeners.forEach((fn) => fn()),
+    listeners,
+  };
+}
 
 describe("acceptSecretEchoAsAck", () => {
   it("rewrites a secret echo into the ack NDK insists on", async () => {
@@ -108,6 +121,7 @@ describe("acceptSecretEchoAsAck idempotency", () => {
 describe("connectWithTimeout", () => {
   function signerThatConnects(result: unknown, delayMs = 0) {
     return {
+      ...emitter(),
       blockUntilReady: () => new Promise((resolve) => setTimeout(() => resolve(result), delayMs)),
     } as unknown as NDKNip46Signer;
   }
@@ -121,15 +135,16 @@ describe("connectWithTimeout", () => {
     // A bunker that is offline leaves blockUntilReady pending forever — neither
     // resolving nor rejecting. Restore and switch used to await that directly,
     // hanging the account switch with no error (#47).
-    const silent = { blockUntilReady: () => new Promise(() => {}) } as unknown as NDKNip46Signer;
-    await expect(connectWithTimeout(silent, 20)).rejects.toThrow(/didn't respond/);
+    const silent = { ...emitter(), blockUntilReady: () => new Promise(() => {}) } as unknown as NDKNip46Signer;
+    await expect(connectWithTimeout(silent, { timeoutMs: 20 })).rejects.toThrow(/didn't respond/);
   });
 
   it("surfaces the bunker's own rejection rather than masking it as a timeout", async () => {
     const refused = {
+      ...emitter(),
       blockUntilReady: () => Promise.reject(new Error("Unknown client")),
     } as unknown as NDKNip46Signer;
-    await expect(connectWithTimeout(refused, 5000)).rejects.toThrow("Unknown client");
+    await expect(connectWithTimeout(refused, { timeoutMs: 5000 })).rejects.toThrow("Unknown client");
   });
 });
 
@@ -169,6 +184,7 @@ describe("connectWithTimeout retries", () => {
     let call = 0;
     const calls = () => call;
     const signer = {
+      ...emitter(),
       blockUntilReady: () => {
         const step = script[call++];
         if (step === "hang") return new Promise(() => {});
@@ -185,7 +201,7 @@ describe("connectWithTimeout retries", () => {
     vi.useFakeTimers();
     try {
       const { signer, calls } = scriptedSigner(["hang", "ok"]);
-      const promise = connectWithTimeout(signer, 1000, 2);
+      const promise = connectWithTimeout(signer, { timeoutMs: 1000, attempts: 2 });
       await vi.advanceTimersByTimeAsync(1100);
       await expect(promise).resolves.toMatchObject({ pubkey: "aa".repeat(32) });
       expect(calls()).toBe(2);
@@ -198,7 +214,7 @@ describe("connectWithTimeout retries", () => {
     vi.useFakeTimers();
     try {
       const { signer, calls } = scriptedSigner(["hang", "hang"]);
-      const promise = connectWithTimeout(signer, 1000, 2);
+      const promise = connectWithTimeout(signer, { timeoutMs: 1000, attempts: 2 });
       const settled = promise.catch((e: unknown) => e);
       await vi.advanceTimersByTimeAsync(2200);
       const err = await settled;
@@ -215,7 +231,7 @@ describe("connectWithTimeout retries", () => {
     // time. Retrying it would only double the wait before telling the user
     // something they can act on.
     const { signer, calls } = scriptedSigner([new Error("Unknown client")]);
-    await expect(connectWithTimeout(signer, 1000, 2)).rejects.toThrow("Unknown client");
+    await expect(connectWithTimeout(signer, { timeoutMs: 1000, attempts: 2 })).rejects.toThrow("Unknown client");
     expect(calls()).toBe(1);
   });
 
@@ -223,7 +239,7 @@ describe("connectWithTimeout retries", () => {
     vi.useFakeTimers();
     try {
       const { signer, calls } = scriptedSigner(["hang", "ok"]);
-      const promise = connectWithTimeout(signer, 1000, 1);
+      const promise = connectWithTimeout(signer, { timeoutMs: 1000, attempts: 1 });
       const settled = promise.catch((e) => e);
       await vi.advanceTimersByTimeAsync(1100);
       await settled;
@@ -231,5 +247,122 @@ describe("connectWithTimeout retries", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("a signer that asks its user", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  /** Never answers unless told to; counts the connect requests sent. */
+  function askingSigner(secret?: string) {
+    const events = emitter();
+    let calls = 0;
+    let answer: { resolve: (u: unknown) => void; reject: (e: unknown) => void } | null = null;
+    const signer = {
+      ...events,
+      secret,
+      blockUntilReady: () => {
+        calls++;
+        return new Promise((resolve, reject) => (answer = { resolve, reject }));
+      },
+    } as unknown as NDKNip46Signer;
+    return { signer, events, calls: () => calls, approve: () => answer!.resolve({ pubkey: "aa" }), refuse: (e: unknown) => answer!.reject(e) };
+  }
+
+  it("is waited for past the time limit, without sending the request again", async () => {
+    // Sent again, the one-time secret is spent and the signer refuses: the login
+    // failed at 15 seconds with the approval still on the signer's screen.
+    const s = askingSigner("once");
+    const onApproval = vi.fn();
+    const promise = connectWithTimeout(s.signer, { timeoutMs: 1000, attempts: 2, onApproval });
+    s.events.askUser();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(s.calls()).toBe(1);
+    expect(onApproval).toHaveBeenCalledTimes(1);
+    s.approve();
+    await expect(promise).resolves.toEqual({ pubkey: "aa" });
+    expect(s.events.listeners.size).toBe(0);
+  });
+
+  it("is not waited for for good, however often it says so", async () => {
+    const s = askingSigner("once");
+    const settled = connectWithTimeout(s.signer, { timeoutMs: 1000, attempts: 2 }).catch((e: unknown) => e);
+    s.events.askUser();
+    await vi.advanceTimersByTimeAsync(NIP46_APPROVAL_TIMEOUT_MS - 10);
+    s.events.askUser();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(explainBunkerConnectError(await settled)).toMatch(/asked for approval and none came/);
+    expect(s.calls()).toBe(1);
+    expect(s.events.listeners.size).toBe(0);
+  });
+
+  it("is not asked a second time at a reconnect its user turned down", async () => {
+    const s = askingSigner("once");
+    const settled = reconnectWithTimeout(s.signer, { timeoutMs: 1000 }).catch((e: unknown) => e);
+    s.events.askUser();
+    s.refuse("Not authorized");
+    expect(await settled).toBe("Not authorized");
+    expect(s.calls()).toBe(1);
+  });
+});
+
+describe("reconnectWithTimeout", () => {
+  /** What each `connect` carried as the secret, and how each one ends. */
+  function reconnecting(secret: string | undefined, script: Array<"hang" | "ok" | unknown>) {
+    const sent: Array<string | null | undefined> = [];
+    const signer = {
+      ...emitter(),
+      secret,
+      blockUntilReady() {
+        sent.push((signer as { secret?: string | null }).secret);
+        const step = script[sent.length - 1];
+        if (step === "hang") return new Promise(() => {});
+        return step === "ok" ? Promise.resolve({ pubkey: "aa" }) : Promise.reject(step);
+      },
+    };
+    return { signer: signer as unknown as NDKNip46Signer, sent };
+  }
+
+  it("sends the secret first, as it always did, and once when that is taken", async () => {
+    const { signer, sent } = reconnecting("once", ["ok"]);
+    await expect(reconnectWithTimeout(signer)).resolves.toBeTruthy();
+    expect(sent).toEqual(["once"]);
+    expect(signer.secret).toBe("once");
+  });
+
+  it("goes without the secret when the signer refuses it as spent (Signet)", async () => {
+    const { signer, sent } = reconnecting("once", ["Not authorized", "ok", "ok"]);
+    await expect(reconnectWithTimeout(signer)).resolves.toBeTruthy();
+    expect(sent).toEqual(["once", undefined]);
+    // And stays without it for the session: switching back is one request.
+    await reconnectWithTimeout(signer);
+    expect(sent).toEqual(["once", undefined, undefined]);
+  });
+
+  it("goes without the secret when the signer ignores it as spent (nsec.app)", async () => {
+    vi.useFakeTimers();
+    try {
+      const { signer, sent } = reconnecting("once", ["hang", "ok"]);
+      const promise = reconnectWithTimeout(signer, { timeoutMs: 1000 });
+      await vi.advanceTimersByTimeAsync(1100);
+      await expect(promise).resolves.toBeTruthy();
+      expect(sent).toEqual(["once", undefined]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the secret and says why when neither is taken", async () => {
+    const { signer, sent } = reconnecting("once", ["Unknown client", "Connection revoked"]);
+    await expect(reconnectWithTimeout(signer)).rejects.toBe("Connection revoked");
+    expect(sent).toEqual(["once", undefined]);
+    expect(signer.secret).toBe("once");
+  });
+
+  it("asks once when there is no secret and the signer says no", async () => {
+    const { signer, sent } = reconnecting(undefined, ["Not authorized"]);
+    await expect(reconnectWithTimeout(signer)).rejects.toBe("Not authorized");
+    expect(sent).toEqual([undefined]);
   });
 });

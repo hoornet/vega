@@ -25,23 +25,59 @@ export const NIP46_CONNECT_TIMEOUT_MS = 15000;
 /** How many times to send the `connect` request before giving up. See #51. */
 export const NIP46_CONNECT_ATTEMPTS = 2;
 
+/**
+ * How long to wait once the signer has said a person is being asked (an
+ * `auth_url` reply). Signet gives its user a minute to answer; a little more,
+ * so that its own answer is the one that arrives.
+ */
+export const NIP46_APPROVAL_TIMEOUT_MS = 70000;
+
 /** Marks our own timeout, so a retry can tell it apart from the signer saying no. */
 const TIMED_OUT = Symbol("nip46-timeout");
 
-function connectOnce(signer: NDKNip46Signer, timeoutMs: number): Promise<NDKUser> {
+function isTimeout(err: unknown): boolean {
+  return !!(err as Error & { [TIMED_OUT]?: boolean })?.[TIMED_OUT];
+}
+
+function connectOnce(signer: NDKNip46Signer, timeoutMs: number, onApproval?: () => void): Promise<NDKUser> {
   let timer: ReturnType<typeof setTimeout>;
-  return Promise.race([
-    signer.blockUntilReady(),
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        const err = new Error(
-          `Remote signer didn't respond within ${Math.round(timeoutMs / 1000)} seconds. Check your connection.`,
-        );
-        (err as Error & { [TIMED_OUT]?: boolean })[TIMED_OUT] = true;
-        reject(err);
-      }, timeoutMs);
-    }),
-  ]).finally(() => clearTimeout(timer)) as Promise<NDKUser>;
+  let asked = false;
+  let onAuthUrl: () => void = () => {};
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(
+        `Remote signer didn't respond within ${Math.round(timeoutMs / 1000)} seconds. Check your connection.`,
+      );
+      (err as Error & { [TIMED_OUT]?: boolean })[TIMED_OUT] = true;
+      reject(err);
+    }, timeoutMs);
+    // The signer has the request and is asking its user. Sending it again would
+    // spend a one-time secret twice: the signer refuses the second, and the
+    // login fails while the approval is still on the screen. Once only, so a
+    // signer that keeps saying it cannot hold us for good.
+    onAuthUrl = () => {
+      if (asked) return;
+      asked = true;
+      clearTimeout(timer);
+      timer = setTimeout(
+        () => reject(new Error("Your signer asked for approval and none came. Approve Vega there and try again.")),
+        NIP46_APPROVAL_TIMEOUT_MS,
+      );
+      onApproval?.();
+    };
+    signer.on("authUrl", onAuthUrl);
+  });
+  return Promise.race([signer.blockUntilReady(), limit]).finally(() => {
+    clearTimeout(timer);
+    signer.off("authUrl", onAuthUrl);
+  });
+}
+
+interface ConnectOptions {
+  timeoutMs?: number;
+  attempts?: number;
+  /** The signer has told us it is asking its user. */
+  onApproval?: () => void;
 }
 
 /**
@@ -64,20 +100,64 @@ function connectOnce(signer: NDKNip46Signer, timeoutMs: number): Promise<NDKUser
  */
 export function connectWithTimeout(
   signer: NDKNip46Signer,
-  timeoutMs = NIP46_CONNECT_TIMEOUT_MS,
-  attempts = NIP46_CONNECT_ATTEMPTS,
+  { timeoutMs = NIP46_CONNECT_TIMEOUT_MS, attempts = NIP46_CONNECT_ATTEMPTS, onApproval }: ConnectOptions = {},
 ): Promise<NDKUser> {
   const attempt = async (n: number): Promise<NDKUser> => {
     try {
-      return await connectOnce(signer, timeoutMs);
+      return await connectOnce(signer, timeoutMs, onApproval);
     } catch (err) {
-      const timedOut = !!(err as Error & { [TIMED_OUT]?: boolean })?.[TIMED_OUT];
-      if (!timedOut || n >= attempts) throw err;
+      if (!isTimeout(err) || n >= attempts) throw err;
       debug.warn(`[NIP-46] connect attempt ${n} timed out — re-sending`);
       return attempt(n + 1);
     }
   };
   return attempt(1);
+}
+
+/**
+ * Connect again to a signer that already knows this client: at startup, and on
+ * switching back to its account.
+ *
+ * The secret of a bunker:// link is good for one connection (NIP-46: the signer
+ * should ignore attempts with an old one), and NDK sends it with every
+ * `connect`. Signet answers a spent one "Not authorized" and nsec.app does not
+ * answer at all, so after one restart the account was read-only until it was
+ * added again from a new link. Bunker46 and Amber go by the client's key and
+ * take it as before.
+ *
+ * So the first try is what it always was, and when it fails, refused or
+ * unanswered, the second goes without the secret: the signer knows us by our
+ * key. Left out for the rest of the session once that worked. It stays in the
+ * saved payload and in `acceptSecretEchoAsAck`'s hook, since a signer may still
+ * answer with it.
+ */
+export async function reconnectWithTimeout(
+  signer: NDKNip46Signer,
+  { timeoutMs = NIP46_CONNECT_TIMEOUT_MS, onApproval }: Omit<ConnectOptions, "attempts"> = {},
+): Promise<NDKUser> {
+  const secret = signer.secret;
+  if (!secret) return connectWithTimeout(signer, { timeoutMs, onApproval });
+
+  let asked = false;
+  const noteApproval = () => {
+    asked = true;
+    onApproval?.();
+  };
+  try {
+    return await connectOnce(signer, timeoutMs, noteApproval);
+  } catch (err) {
+    // A person was asked and said no, or did not answer: not about the secret,
+    // and not to be asked again at once.
+    if (asked) throw err;
+    debug.warn("[NIP-46] reconnect failed — trying without the link's secret", err);
+  }
+  signer.secret = undefined;
+  try {
+    return await connectOnce(signer, timeoutMs, onApproval);
+  } catch (err) {
+    signer.secret = secret;
+    throw err;
+  }
 }
 
 /**
@@ -103,10 +183,10 @@ export function explainBunkerConnectError(err: unknown): string {
   if (/unknown client/i.test(raw)) {
     return "This bunker link is no longer valid. These links are usually single-use and expire after a few minutes, and they stop working if the signer restarts. Generate a fresh bunker:// link in your signer and paste it again.";
   }
-  if (/didn't respond|did not respond|timed out|timeout/i.test(raw)) {
+  if (/didn't respond|did not respond|timed out|timeout|asked for approval/i.test(raw)) {
     return raw;
   }
-  if (/permission|denied|not allowed|unauthoriz/i.test(raw)) {
+  if (/permission|denied|not allowed|unauthoriz|not authoriz/i.test(raw)) {
     return `Your signer refused the connection: ${raw}`;
   }
   return `Remote signer login failed: ${raw || "the signer rejected the connection"}`;
