@@ -169,6 +169,13 @@ async function withApprovalNotice<T>(connect: (onApproval: () => void) => Promis
  * a person, and whoever was asked for since then is who stays.
  */
 let _identityAsked = 0;
+/** Who was asked for last: an account, or nobody after a sign-out. */
+let _identityWanted: string | null = null;
+
+function askFor(pubkey: string | null): number {
+  _identityWanted = pubkey;
+  return ++_identityAsked;
+}
 
 function loadSavedAccounts(): SavedAccount[] {
   try {
@@ -548,7 +555,7 @@ export const useUserStore = create<UserState>((set, get) => ({
 
       const signer = new NDKPrivateKeySigner(privkey);
       const ndk = getNDK();
-      _identityAsked++;
+      askFor(signer.pubkey);
       ndk.signer = signer;
 
       const user = await signer.user();
@@ -649,7 +656,7 @@ export const useUserStore = create<UserState>((set, get) => ({
       // only "is there a signer" (the podcast list, the mute and bookmark
       // lists) published as A. The relays A had signed in to went on serving
       // B as A, too. See `switchAccount`.
-      _identityAsked++;
+      askFor(pubkey);
       getNDK().signer = undefined;
       dropAuthenticatedSessions();
 
@@ -682,6 +689,7 @@ export const useUserStore = create<UserState>((set, get) => ({
   },
 
   loginWithRemoteSigner: async (bunkerUri: string) => {
+    const asked = _identityAsked;
     try {
       set({ loginError: null });
 
@@ -692,13 +700,8 @@ export const useUserStore = create<UserState>((set, get) => ({
       acceptSecretEchoAsAck(signer);
 
       const user = await withApprovalNotice((onApproval) => connectWithTimeout(signer, { onApproval }));
-
-      _identityAsked++;
-      ndk.signer = signer;
       const pubkey = user.pubkey;
       const npub = nip19.npubEncode(pubkey);
-      // As for a key: not under the last account's name on its relays.
-      if (get().pubkey !== pubkey) dropAuthenticatedSessions();
 
       _nip46SignerCache.set(pubkey, signer);
 
@@ -708,6 +711,20 @@ export const useUserStore = create<UserState>((set, get) => ({
       const signerPayload = signer.toPayload();
       const accounts = upsertAccount(get().accounts, { pubkey, npub, loginType: "remote-signer", signerPayload });
       persistAccounts(accounts);
+
+      // Approved after the user went on to another account, or signed out. They
+      // stay where they are, but the approval is kept: the link has been used
+      // up, and a dropped login would need a new one.
+      if (asked !== _identityAsked && _identityWanted !== pubkey) {
+        set({ accounts });
+        useToastStore.getState().addToast(`${shortNpub(pubkey)} is added. Switch to it from the account menu.`, "success");
+        return;
+      }
+
+      askFor(pubkey);
+      ndk.signer = signer;
+      // As for a key: not under the last account's name on its relays.
+      if (get().pubkey !== pubkey) dropAuthenticatedSessions();
 
       set({ pubkey, npub, profile: profileOnBecoming(pubkey), loggedIn: true, loginError: null, accounts });
 
@@ -731,12 +748,13 @@ export const useUserStore = create<UserState>((set, get) => ({
       // "undefined", and don't pass the bunker's own wording straight through
       // when we can say something the user can act on. See
       // explainBunkerConnectError.
-      set({ loginError: explainBunkerConnectError(err) });
+      // Not to whoever the user went on to since: it was not their login.
+      if (asked === _identityAsked) set({ loginError: explainBunkerConnectError(err) });
     }
   },
 
   logout: () => {
-    _identityAsked++;
+    askFor(null);
     stopNotificationPoller();
     const ndk = getNDK();
     ndk.signer = undefined;
@@ -763,7 +781,7 @@ export const useUserStore = create<UserState>((set, get) => ({
   },
 
   switchAccount: async (pubkey: string) => {
-    const asked = ++_identityAsked;
+    const asked = askFor(pubkey);
     // Clear signer immediately — no window where old account could sign
     getNDK().signer = undefined;
     // Clearing the signer is not enough once NIP-42 is in play. AUTH binds an
@@ -905,7 +923,7 @@ export const useUserStore = create<UserState>((set, get) => ({
     // If removing the active account, clear the session
     if (get().pubkey === pubkey) {
       const ndk = getNDK();
-      _identityAsked++;
+      askFor(null);
       ndk.signer = undefined;
       // See switchAccount: an authenticated relay session outlives the signer.
       dropAuthenticatedSessions();
