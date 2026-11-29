@@ -16,6 +16,7 @@ import {
   explainBunkerConnectError,
   forgetPendingClientKey,
   pendingClientKeyFor,
+  reconnectWithTimeout,
   rememberPendingClientKey,
 } from "../lib/nostr/nip46";
 import { authenticatedRelayUrls, rechallengeRelays, setOwnDMRelayUrls } from "../lib/nostr/relayAuth";
@@ -143,6 +144,18 @@ function nip46RestoreError(err: unknown): string {
   // A signer's own words, of any length: they get a limit in a sentence of ours.
   const reason = clipText(err instanceof Error ? err.message : typeof err === "string" ? err : "", 140);
   return `Remote signer didn't reconnect${reason ? `: ${reason}` : ""} — you're read-only until it does.`;
+}
+
+/** Says that the signer is waiting for its user, for as long as it is. */
+async function withApprovalNotice<T>(connect: (onApproval: () => void) => Promise<T>): Promise<T> {
+  const key = "nip46-approval";
+  try {
+    return await connect(() =>
+      useToastStore.getState().addToast("Your signer is waiting for you to approve Vega.", "info", { sticky: true, key }),
+    );
+  } finally {
+    useToastStore.getState().removeByKey(key);
+  }
 }
 
 function loadSavedAccounts(): SavedAccount[] {
@@ -436,7 +449,7 @@ async function restoreSavedSession(set: (next: Partial<UserState>) => void, get:
     const cachedSigner = _nip46SignerCache.get(savedPubkey);
     if (cachedSigner) {
       try {
-        await connectWithTimeout(cachedSigner);
+        await withApprovalNotice((onApproval) => reconnectWithTimeout(cachedSigner, { onApproval }));
         getNDK().signer = cachedSigner;
         const npub = nip19.npubEncode(savedPubkey);
         set({ pubkey: savedPubkey, npub, profile: profileOnBecoming(savedPubkey), loggedIn: true, loginError: null });
@@ -663,7 +676,7 @@ export const useUserStore = create<UserState>((set, get) => ({
       rememberPendingClientKey(uri, signer.localSigner.privateKey);
       acceptSecretEchoAsAck(signer);
 
-      const user = await connectWithTimeout(signer);
+      const user = await withApprovalNotice((onApproval) => connectWithTimeout(signer, { onApproval }));
 
       ndk.signer = signer;
       const pubkey = user.pubkey;
@@ -746,7 +759,7 @@ export const useUserStore = create<UserState>((set, get) => ({
     const cachedNip46 = _nip46SignerCache.get(pubkey);
     if (cachedNip46) {
       try {
-        await connectWithTimeout(cachedNip46);
+        await withApprovalNotice((onApproval) => reconnectWithTimeout(cachedNip46, { onApproval }));
         getNDK().signer = cachedNip46;
         const account = get().accounts.find((a) => a.pubkey === pubkey);
         const npub = account?.npub ?? nip19.npubEncode(pubkey);
