@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
+import { NDKNip46Signer, NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 
 // user.ts reaches into most of the app on every login path; none of that is
 // under test here, so stub it all out and keep the assertions on the account
@@ -350,6 +350,82 @@ describe("becoming another account", () => {
     expect(useUserStore.getState().loggedIn).toBe(false);
     expect(ndk.signer).toBeUndefined();
     expect(rechallenged).toHaveBeenCalledTimes(2); // when it began, and when it ended
+  });
+
+  // A reconnect waits for a signer, and for a person when the signer asks one.
+  // Whoever was asked for since is who stays, however that wait ends.
+  describe("while a remote signer is asking its user", () => {
+    const ASKING = "1a".repeat(32);
+    const QUICK = "2b".repeat(32);
+    let pending: { resolve: () => void; reject: (err: unknown) => void };
+    let ask: () => void;
+    let spy: ReturnType<typeof vi.spyOn>;
+    const approval = () => useToastStore.getState().toasts.filter((t) => t.key === "nip46-approval").length;
+
+    /** Takes the first connect, which is the login; `later` is what reconnects get. */
+    function bunker(pubkey: string, later: () => Promise<unknown>) {
+      let calls = 0;
+      const listeners = new Set<() => void>();
+      return {
+        secret: undefined,
+        rpc: {},
+        localSigner: { privateKey: "aa".repeat(32) },
+        on: (_: string, fn: () => void) => void listeners.add(fn),
+        off: (_: string, fn: () => void) => void listeners.delete(fn),
+        ask: () => listeners.forEach((fn) => fn()),
+        blockUntilReady: () => (calls++ === 0 ? Promise.resolve({ pubkey }) : later()),
+        toPayload: () => "{}",
+      };
+    }
+
+    beforeEach(async () => {
+      const asking = bunker(ASKING, () => new Promise((resolve, reject) => {
+        pending = { resolve: () => resolve({ pubkey: ASKING }), reject };
+      }));
+      ask = asking.ask;
+      const quick = bunker(QUICK, () => Promise.resolve({ pubkey: QUICK }));
+      spy = vi.spyOn(NDKNip46Signer, "bunker").mockReturnValueOnce(asking as never).mockReturnValueOnce(quick as never);
+      await useUserStore.getState().loginWithRemoteSigner("bunker://asking");
+      await useUserStore.getState().loginWithRemoteSigner("bunker://quick");
+    });
+    afterEach(() => spy.mockRestore());
+
+    for (const end of ["approved", "refused"] as const) {
+      it(`an account switched to since then stays when it is ${end} late`, async () => {
+        const slow = useUserStore.getState().switchAccount(ASKING);
+        ask();
+        expect(approval()).toBe(1);
+        await useUserStore.getState().switchAccount(QUICK);
+        const signer = ndk.signer;
+        // Still being asked: the notice is not the other connection's to take down.
+        expect(approval()).toBe(1);
+
+        if (end === "approved") pending.resolve();
+        else pending.reject("Not authorized");
+        await slow;
+        expect(useUserStore.getState().pubkey).toBe(QUICK);
+        expect(useUserStore.getState().loggedIn).toBe(true);
+        expect(ndk.signer).toBe(signer);
+        expect(approval()).toBe(0);
+      });
+    }
+
+    it("a sign-out since then stays a sign-out", async () => {
+      const slow = useUserStore.getState().switchAccount(ASKING);
+      useUserStore.getState().logout();
+      pending.resolve();
+      await slow;
+      expect(useUserStore.getState().pubkey).toBeNull();
+      expect(ndk.signer).toBeUndefined();
+    });
+
+    it("with nobody else asked for, the switch lands", async () => {
+      const slow = useUserStore.getState().switchAccount(ASKING);
+      pending.resolve();
+      await slow;
+      expect(useUserStore.getState().pubkey).toBe(ASKING);
+      expect(useUserStore.getState().loggedIn).toBe(true);
+    });
   });
 
   // What is subscribed to after signing out went into that account's list,
