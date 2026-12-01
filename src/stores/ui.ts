@@ -290,7 +290,12 @@ export const useUIStore = create<UIState>((set, get) => ({
     const stack = [...s.viewStack, here(s)].slice(-MAX_STACK);
     return { currentView: "hashtag", pendingHashtag: tag, previousView: s.currentView as View, viewStack: stack };
   }),
-  openDM: (pubkey) => set({ currentView: "dm", pendingDMPubkey: pubkey }),
+  // A step like the other `open*` actions, so Back leads to where it was asked for; from Messages itself it is not one.
+  openDM: (pubkey) => set((s) => ({
+    currentView: "dm",
+    pendingDMPubkey: pubkey,
+    ...(s.currentView === "dm" ? {} : { previousView: s.currentView as View, viewStack: [...s.viewStack, here(s)].slice(-MAX_STACK) }),
+  })),
   // A sidebar destination, so the way back is cleared as setView does; the group is what Settings scrolls to.
   openSettings: (group) => set((s) => ({ currentView: "settings", viewStack: [], trip: s.trip + 1, pendingSettingsGroup: group })),
   openArticle: (naddr, event) => set((s) => {

@@ -231,6 +231,25 @@ describe("Back from an article", () => {
   });
 });
 
+describe("openDM", () => {
+  beforeEach(() => { useUIStore.setState({ currentView: "feed", viewStack: [], selectedPubkey: null, pendingDMPubkey: null }); });
+
+  it("is a step Back undoes, from a profile to that profile", () => {
+    useUIStore.getState().openProfile("alice");
+    useUIStore.getState().openDM("alice");
+    expect(useUIStore.getState().currentView).toBe("dm");
+    useUIStore.getState().goBack();
+    expect([useUIStore.getState().currentView, useUIStore.getState().selectedPubkey]).toEqual(["profile", "alice"]);
+  });
+
+  it("is no step from Messages itself", () => {
+    useUIStore.getState().setView("dm");
+    useUIStore.getState().openDM("alice");
+    expect(useUIStore.getState().viewStack).toEqual([]);
+    expect(useUIStore.getState().pendingDMPubkey).toBe("alice");
+  });
+});
+
 describe("openView", () => {
   beforeEach(() => { useUIStore.setState({ currentView: "feed", viewStack: [], pendingArticleNaddr: null, pendingArticleEvent: null }); });
 

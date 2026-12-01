@@ -103,6 +103,8 @@ describe("a clicked notification", () => {
   it("opens the conversation, the new follower, and Notifications for a zap", () => {
     click("dm");
     expect([ui().currentView, ui().pendingDMPubkey]).toEqual(["dm", THEM]);
+    ui().goBack();
+    expect(ui().currentView).toBe("feed");
     click("follower");
     expect([ui().currentView, ui().selectedPubkey]).toEqual(["profile", THEM]);
     click("zap", { pubkey: null });

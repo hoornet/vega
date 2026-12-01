@@ -13,6 +13,20 @@ import { withinTime } from "./timeLimit";
 
 const POLL_INTERVAL = 60_000; // 60 seconds
 
+/** How many of each a poll asks for. One that comes back full may have left some out. */
+const MENTIONS = 10;
+const ZAPS = 10;
+const FOLLOWERS = 5;
+
+/**
+ * What this session has already taken as new, by account. The store alone cannot say: it keeps the
+ * newest 200, and `since` is inclusive, so a newest mention (or follower) with 200 newer items of the
+ * other kinds in front of it is cut from the store and returned by the relays again every minute.
+ */
+const taken = new Set<string>();
+/** For tests: each starts as a new session. */
+export const forgetTaken = () => taken.clear();
+
 let intervalId: ReturnType<typeof setInterval> | null = null;
 
 // How far we've already notified for DMs, per account. Only a unix timestamp is
@@ -61,6 +75,10 @@ async function pollOnce(pubkey: string) {
 
   // What is saved and what is announced are two things: the page decides what it shows each time.
   const announced = (e: NDKEvent) => showsNotification(e, pubkey, mutesFor(pubkey));
+  const isTaken = (what: string) => taken.has(`${pubkey}:${what}`);
+  const take = (what: string) => { taken.add(`${pubkey}:${what}`); };
+  // A poll that came back full: see the sweep below.
+  let burst = false;
   const now = Math.floor(Date.now() / 1000);
   const existingIds = new Set(
     useNotificationsStore.getState().notifications.map((e) => e.id!)
@@ -69,9 +87,11 @@ async function pollOnce(pubkey: string) {
   // Mentions
   try {
     const mentionsSince = (await dbNewestNotificationTs(pubkey, "mention")) ?? (now - 300);
-    const mentions = await fetchMentions(pubkey, mentionsSince, 10);
-    const newMentions = mentions.filter((e) => e.pubkey !== pubkey && !existingIds.has(e.id!));
+    const mentions = await fetchMentions(pubkey, mentionsSince, MENTIONS);
+    const newMentions = mentions.filter((e) => e.pubkey !== pubkey && !existingIds.has(e.id!) && !isTaken(e.id!));
     if (newMentions.length > 0) {
+      for (const e of newMentions) take(e.id!);
+      if (mentions.length >= MENTIONS) burst = true;
       dbSaveNotifications(newMentions.map((e) => JSON.stringify(e.rawEvent())), pubkey, "mention");
       // Into the store, so the badge counts them and the next poll knows them: `since` is inclusive, so
       // the relays return the newest one again every time. Until December 2026 this was a full sweep
@@ -89,9 +109,10 @@ async function pollOnce(pubkey: string) {
   // Zaps
   try {
     const zapsSince = (await dbNewestNotificationTs(pubkey, "zap")) ?? (now - 300);
-    const zaps = await fetchZapsReceived(pubkey, 10);
+    const zaps = await fetchZapsReceived(pubkey, ZAPS);
     const newZaps = zaps.filter((e) => !existingIds.has(e.id!) && (e.created_at ?? 0) > zapsSince);
     if (newZaps.length > 0) {
+      if (newZaps.length >= ZAPS) burst = true;
       dbSaveNotifications(newZaps.map((e) => JSON.stringify(e.rawEvent())), pubkey, "zap");
       // Into the store too, or the badge learns of them only at the next open or restart.
       useNotificationsStore.getState().addNotifications(newZaps, pubkey);
@@ -118,14 +139,16 @@ async function pollOnce(pubkey: string) {
   // person produces a new event ID every time they update their contact list)
   try {
     const followersSince = (await dbNewestNotificationTs(pubkey, "follower")) ?? (now - 300);
-    const followers = await fetchNewFollowers(pubkey, followersSince, 5);
+    const followers = await fetchNewFollowers(pubkey, followersSince, FOLLOWERS);
     const existingFollowerPubkeys = new Set(
       useNotificationsStore.getState().notifications
         .filter((e) => e.kind === 3)
         .map((e) => e.pubkey)
     );
-    const newFollowers = followers.filter((e) => e.pubkey !== pubkey && !existingFollowerPubkeys.has(e.pubkey));
+    const newFollowers = followers.filter((e) => e.pubkey !== pubkey && !existingFollowerPubkeys.has(e.pubkey) && !isTaken(`follower:${e.pubkey}`));
     if (newFollowers.length > 0) {
+      for (const e of newFollowers) take(`follower:${e.pubkey}`);
+      if (followers.length >= FOLLOWERS) burst = true;
       dbSaveNotifications(newFollowers.map((e) => JSON.stringify(e.rawEvent())), pubkey, "follower");
       // Into the store, so the next poll's dedup by person sees them and the badge counts them
       useNotificationsStore.getState().addNotifications(newFollowers, pubkey);
@@ -135,6 +158,14 @@ async function pollOnce(pubkey: string) {
       }
     }
   } catch { /* non-critical */ }
+
+  // More than one poll asks for, after a sleep or in a busy thread: the rest are older than what was
+  // just saved, so no later poll would return them. One sweep brings them to the page and the badge,
+  // unannounced. After the three above, which it would otherwise overtake, and only for the account
+  // still signed in: for another one the store would change over to it.
+  if (burst && useNotificationsStore.getState().currentPubkey === pubkey) {
+    useNotificationsStore.getState().fetchNotifications(pubkey).catch(() => {});
+  }
 
   // Direct messages. Unlike the types above these are not written to the
   // notifications DB — DMs have their own view, and caching decrypted content

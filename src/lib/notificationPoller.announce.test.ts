@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import type { NDKEvent } from "@nostr-dev-kit/ndk";
 
 // What the poller announces, through the real notification code and the real store: only the relays,
 // the cache and the plugin are played here.
@@ -11,8 +12,9 @@ vi.mock("@tauri-apps/plugin-notification", () => ({
   sendNotification: (o: { title: string }) => { desktop.sent.push(o.title); },
 }));
 vi.mock("./nostr", () => ({
-  fetchMentions: vi.fn(async (_p: string, since: number) => (relays.mentions as Raw[]).filter((e) => e.created_at >= since)),
-  fetchZapsReceived: vi.fn(async () => relays.zaps), fetchNewFollowers: vi.fn(async () => relays.followers), fetchNewDMs: vi.fn(async () => []),
+  // Newest first, and no more than asked for, as a relay answers.
+  fetchMentions: vi.fn(async (_p: string, since: number, limit: number) => (relays.mentions as Raw[]).filter((e) => e.created_at >= since).sort((a, b) => b.created_at - a.created_at).slice(0, limit)),
+  fetchZapsReceived: vi.fn(async (_p: string, limit: number) => relays.zaps.slice(0, limit)), fetchNewFollowers: vi.fn(async (_p: string, since: number, limit: number) => (relays.followers as Raw[]).filter((e) => e.created_at >= since).slice(0, limit)), fetchNewDMs: vi.fn(async () => []),
   fetchProfile: vi.fn(async () => ({ name: "Carol" })), ensureConnected: vi.fn(async () => true),
   fetchReplaceableList: vi.fn(), publishReplaceableList: vi.fn(),
 }));
@@ -24,7 +26,7 @@ vi.mock("./db", () => ({
   dbLoadNotifications: async () => [], dbMarkNotificationRead: () => {},
 }));
 
-import { startNotificationPoller, stopNotificationPoller } from "./notificationPoller";
+import { startNotificationPoller, stopNotificationPoller, forgetTaken } from "./notificationPoller";
 import { useNotificationsStore } from "../stores/notifications";
 import { useMuteStore } from "../stores/mute";
 
@@ -38,6 +40,7 @@ const mention = (id: string, at: number) => {
 const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
 
 beforeEach(() => {
+  forgetTaken();
   vi.useFakeTimers();
   relays.mentions = []; relays.zaps = []; relays.followers = []; desktop.sent = []; cache.newest = { mention: now() - 9 * DAY, zap: now() };
   localStorage.clear();
@@ -117,5 +120,74 @@ describe("what the page does not show is neither announced nor counted", () => {
     await minutes(3);
     expect(desktop.sent).toHaveLength(1);
     expect(unread()).toBe(1);
+  });
+});
+
+describe("a poll that comes back full", () => {
+  it("is followed by one sweep, so the page and the badge have the rest, unannounced", async () => {
+    startNotificationPoller(ME);
+    const B = "b".repeat(64);
+    relays.mentions = Array.from({ length: 25 }, (_, i) => {
+      const raw: Raw = { id: i.toString(16).padStart(64, "7"), pubkey: B, kind: 1, created_at: now() - 100 + i, content: "hello", tags: [["p", ME]] };
+      return { ...raw, rawEvent: () => raw };
+    });
+    await minutes(5);
+    expect(desktop.sent).toHaveLength(10);
+    expect(useNotificationsStore.getState().notifications).toHaveLength(25);
+    expect(useNotificationsStore.getState().unreadCount).toBe(25);
+  });
+
+  const event = (kind: number, n: number, at: number, pubkey = "b".repeat(64)) => {
+    const raw: Raw = { id: `${kind}${n}`.padStart(64, "0"), pubkey, kind, created_at: at, content: "", tags: kind === 9735 ? [["description", JSON.stringify({ pubkey: "b".repeat(64), tags: [["amount", "21000"]] })]] : [["p", ME]] };
+    return { ...raw, rawEvent: () => raw };
+  };
+
+  it("of zaps, the same", async () => {
+    startNotificationPoller(ME);
+    relays.zaps = Array.from({ length: 25 }, (_, i) => event(9735, i, now() + 50 - i));
+    await minutes(5);
+    expect(desktop.sent).toHaveLength(10);
+    expect(useNotificationsStore.getState().notifications).toHaveLength(25);
+  });
+
+  it("of followers, the same", async () => {
+    startNotificationPoller(ME);
+    relays.followers = Array.from({ length: 8 }, (_, i) => event(3, i, now() + 50 - i, i.toString(16).padStart(64, "c")));
+    await minutes(5);
+    expect(desktop.sent).toHaveLength(5);
+    expect(useNotificationsStore.getState().notifications).toHaveLength(8);
+  });
+
+  it("does not sweep for an account that is no longer signed in", async () => {
+    startNotificationPoller(ME);
+    useNotificationsStore.setState({ currentPubkey: "f".repeat(64) });
+    relays.mentions = Array.from({ length: 12 }, (_, i) => {
+      const raw: Raw = { id: i.toString(16).padStart(64, "8"), pubkey: "b".repeat(64), kind: 1, created_at: now() + i, content: "hello", tags: [["p", ME]] };
+      return { ...raw, rawEvent: () => raw };
+    });
+    await minutes(2);
+    expect(useNotificationsStore.getState().currentPubkey).toBe("f".repeat(64));
+  });
+
+  it("a mention behind 200 newer items is announced once, though the store cannot hold it", async () => {
+    const B = "b".repeat(64);
+    useNotificationsStore.setState({
+      notifications: Array.from({ length: 200 }, (_, i) => ({ id: i.toString(16).padStart(64, "9"), pubkey: B, kind: 9735, created_at: now() + 1000 + i, content: "", tags: [] }) as unknown as NDKEvent),
+    });
+    startNotificationPoller(ME);
+    const raw: Raw = { id: "c".repeat(63) + "0", pubkey: B, kind: 1, created_at: now() - 8 * DAY, content: "hello", tags: [["p", ME]] };
+    relays.mentions = [{ ...raw, rawEvent: () => raw }];
+    await minutes(10);
+    expect(useNotificationsStore.getState().notifications.some((e) => e.id === raw.id)).toBe(false);
+    expect(desktop.sent).toEqual(["Carol mentioned you"]);
+  });
+
+  it("and so is a follower", async () => {
+    useNotificationsStore.setState({ notifications: Array.from({ length: 200 }, (_, i) => event(9735, 1000 + i, now() + 1000 + i)) as unknown as NDKEvent[] });
+    startNotificationPoller(ME);
+    relays.followers = [event(3, 1, now(), "c".repeat(64))];
+    await minutes(10);
+    expect(useNotificationsStore.getState().notifications.some((e) => e.kind === 3)).toBe(false);
+    expect(desktop.sent).toEqual(["Carol followed you"]);
   });
 });
