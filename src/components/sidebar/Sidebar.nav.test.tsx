@@ -20,6 +20,7 @@ import { Sidebar } from "./Sidebar";
 import { useUIStore } from "../../stores/ui";
 import { useDraftStore } from "../../stores/drafts";
 import { useNotificationsStore } from "../../stores/notifications";
+import { useMuteStore } from "../../stores/mute";
 
 const nav = () => screen.getByRole("navigation", { name: "Main" });
 const rows = () => within(nav()).getAllByRole("button").map((b) => b.textContent?.trim() || b.getAttribute("aria-label")).filter((t) => t !== "Write");
@@ -110,6 +111,17 @@ describe("Sidebar", () => {
     cleanup();
     render(<Sidebar />);
     expect(rows()[1]).toBe("Notifications2 unread");
+  });
+
+  it("does not count a muted follower, whom the page does not list", () => {
+    // Muting recounts mentions and zaps from what is held, which is nothing here: two of three followers are left.
+    useMuteStore.setState({ mutedPubkeys: ["b"] });
+    try {
+      render(<Sidebar />);
+      expect(rows()[1]).toBe("Notifications2 unread");
+    } finally {
+      useMuteStore.setState({ mutedPubkeys: [] });
+    }
   });
 
   it("does not show the version string", () => {

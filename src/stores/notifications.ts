@@ -4,6 +4,8 @@ import { fetchMentions, fetchZapsReceived, fetchNewFollowers } from "../lib/nost
 import { dbSaveNotifications, dbLoadNotifications, dbMarkNotificationRead, dbNewestNotificationTs } from "../lib/db";
 import { debug } from "../lib/debug";
 import { fetchMark, wentUnanswered, type LoadOutcome } from "../lib/listLoad";
+import { notificationKind, showsNotification, type NotificationMutes } from "../lib/notificationRules";
+import { useMuteStore } from "./mute";
 
 const DM_SEEN_KEY = "wrystr_dm_last_seen";
 const LEGACY_READ_KEY = "wrystr_notif_read_ids";
@@ -11,10 +13,12 @@ const MAX_NOTIFICATIONS = 200;
 /** How far back the open looks for people whose contact list names you. */
 const FOLLOWERS_WINDOW_S = 30 * 86400;
 
-/** Which tab a notification belongs to. Zap receipts are kind 9735, followers are kind 3 contact lists that name you, the rest are mentions and replies. */
-export type NotificationKind = "mention" | "zap" | "follower";
-export function notificationKind(e: Pick<NDKEvent, "kind">): NotificationKind {
-  return e.kind === 3 ? "follower" : e.kind === 9735 ? "zap" : "mention";
+export { notificationKind, type NotificationKind } from "../lib/notificationRules";
+
+/** What this account mutes. The mute list in hand is another account's until its own is loaded. */
+export function mutesFor(pubkey: string | null): NotificationMutes {
+  const mutes = useMuteStore.getState();
+  return { pubkeys: mutes.listFor === pubkey ? mutes.mutedPubkeys : [], matchesWord: mutes.contentMatchesMutedKeyword };
 }
 
 interface NotificationsState {
@@ -34,7 +38,8 @@ interface NotificationsState {
   newFollowerPubkeys: Set<string>;
 
   loadFromDb: (pubkey: string) => Promise<void>;
-  fetchNotifications: (pubkey: string) => Promise<void>;
+  /** `followersFrom`: where the followers stood, for a sweep that follows a poll which has saved some of the new ones already. */
+  fetchNotifications: (pubkey: string, followersFrom?: number) => Promise<void>;
   markRead: (eventId: string) => void;
   /** The ids that were looked at, as one change. */
   markReadMany: (eventIds: string[]) => void;
@@ -56,8 +61,10 @@ function settle(events: NDKEvent[]): NDKEvent[] {
     .slice(0, MAX_NOTIFICATIONS);
 }
 
-function countUnread(events: NDKEvent[], readIds: Set<string>): number {
-  return events.filter((e) => e.kind !== 3 && !readIds.has(e.id!)).length;
+/** The badge's mentions and zaps: unread, and shown on the page (`showsNotification`). */
+function countUnread(events: NDKEvent[], readIds: Set<string>, pubkey: string | null): number {
+  const mutes = mutesFor(pubkey);
+  return events.filter((e) => e.kind !== 3 && !readIds.has(e.id!) && showsNotification(e, pubkey ?? "", mutes)).length;
 }
 
 function loadDMLastSeen(): Record<string, number> {
@@ -137,7 +144,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
     // Dedup kind 3 (follower) events by pubkey — keep only newest per person
     const dedupedEvents = dedupFollowers(events);
 
-    const unreadCount = dedupedEvents.filter((e) => e.kind !== 3 && !readIds.has(e.id!)).length;
+    const unreadCount = countUnread(dedupedEvents, readIds, pubkey);
     debug.log("notif:db loaded", dedupedEvents.length, "notifications,", unreadCount, "unread");
     set({ notifications: dedupedEvents, readIds, unreadCount, loading: false });
 
@@ -145,7 +152,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
     localStorage.removeItem(LEGACY_READ_KEY);
   },
 
-  fetchNotifications: async (pubkey: string) => {
+  fetchNotifications: async (pubkey: string, followersFrom?: number) => {
     const state = get();
     const isNewAccount = pubkey !== state.currentPubkey;
     if (isNewAccount) {
@@ -160,9 +167,9 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
       // contact list newer than that, from someone not yet among the followers held, is a new
       // follower, whichever path finds it. With nothing known yet (a first run), nobody is "new".
       const heldFollowers = get().notifications.filter((e) => e.kind === 3);
-      const followerMark = heldFollowers.length > 0
+      const followerMark = followersFrom ?? (heldFollowers.length > 0
         ? Math.max(...heldFollowers.map((e) => e.created_at ?? 0))
-        : await dbNewestNotificationTs(pubkey, "follower");
+        : await dbNewestNotificationTs(pubkey, "follower"));
       // Mentions, zaps received and the contact lists that name you, together. Before the tabs only
       // mentions were asked for on open; zaps and followers arrived through the poller alone. Zaps
       // take the same window as mentions: without one, fifty receipts of any age came back unread.
@@ -219,7 +226,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
       }
 
       const merged = settle([...existing, ...newEvents]);
-      const unreadCount = countUnread(merged, readIds);
+      const unreadCount = countUnread(merged, readIds, pubkey);
       debug.log("notif:set", merged.length, "notifications,", unreadCount, "unread");
       set({ notifications: merged, unreadCount });
     } catch {
@@ -231,23 +238,23 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
   },
 
   markRead: (eventId: string) => {
-    const { readIds, notifications } = get();
+    const { readIds, notifications, currentPubkey } = get();
     if (readIds.has(eventId)) return;
     const updated = new Set(readIds);
     updated.add(eventId);
     dbMarkNotificationRead([eventId]);
-    const unreadCount = notifications.filter((e) => e.kind !== 3 && !updated.has(e.id!)).length;
+    const unreadCount = countUnread(notifications, updated, currentPubkey);
     set({ readIds: updated, unreadCount });
   },
 
   markReadMany: (eventIds: string[]) => {
-    const { readIds, notifications } = get();
+    const { readIds, notifications, currentPubkey } = get();
     const fresh = eventIds.filter((id) => !readIds.has(id));
     if (fresh.length === 0) return;
     const updated = new Set(readIds);
     for (const id of fresh) updated.add(id);
     dbMarkNotificationRead(fresh);
-    set({ readIds: updated, unreadCount: countUnread(notifications, updated) });
+    set({ readIds: updated, unreadCount: countUnread(notifications, updated, currentPubkey) });
   },
 
   addNotifications: (events, pubkey) => {
@@ -257,7 +264,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
     const fresh = events.filter((e) => { if (!e.id || held.has(e.id)) return false; held.add(e.id); return true; });
     if (fresh.length === 0) return;
     const merged = settle([...notifications, ...fresh]);
-    set({ notifications: merged, unreadCount: countUnread(merged, readIds) });
+    set({ notifications: merged, unreadCount: countUnread(merged, readIds, pubkey) });
   },
 
   markAllRead: () => {
@@ -305,3 +312,11 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
     return { newFollowersCount: left.size, newFollowerPubkeys: left };
   }),
 }));
+
+// Someone muted or unmuted changes what the badge counts, at once and not at the next fetch.
+useMuteStore.subscribe((now, before) => {
+  if (now.mutedPubkeys === before.mutedPubkeys && now.mutedKeywords === before.mutedKeywords && now.listFor === before.listFor) return;
+  const { notifications, readIds, currentPubkey, unreadCount } = useNotificationsStore.getState();
+  const count = countUnread(notifications, readIds, currentPubkey);
+  if (count !== unreadCount) useNotificationsStore.setState({ unreadCount: count });
+});

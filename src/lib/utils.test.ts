@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { timeAgo, shortNpub, ownName, nameOf, initialOf, olderProfile, clipText, endSentence } from "./utils";
+import { timeAgo, shortNpub, ownName, nameOf, initialOf, olderProfile, clipText, clipWords, endSentence } from "./utils";
 
 describe("timeAgo", () => {
   afterEach(() => {
@@ -211,5 +211,19 @@ describe("endSentence", () => {
   // Not "slow down…." and not "Stop!."
   it("leaves words that bring their own ending", () => {
     for (const said of ["blocked.", "slow down…", "Stop!", "why?"]) expect(endSentence(said)).toBe(said);
+  });
+});
+
+describe("clipWords", () => {
+  it("leaves a short text alone and ends a long one at a word", () => {
+    expect(clipWords("one two", 7)).toBe("one two");
+    expect(clipWords("one two three", 10)).toBe("one two…");
+    // Cut exactly between two words: the last whole one stays.
+    expect(clipWords("one two three", 8)).toBe("one two…");
+  });
+
+  it("cuts a word too long to leave out, and never half a character", () => {
+    expect(clipWords("x".repeat(20), 10)).toBe(`${"x".repeat(9)}…`);
+    expect(clipWords("😀".repeat(20), 5)).toBe("😀😀😀😀…");
   });
 });

@@ -39,7 +39,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 tauri-plugin-http = { version = "2.5.7", features = ["socks"] }
 tauri-plugin-dialog = "2.7.0"
 tauri-plugin-fs = "2.5.0"
-tauri-plugin-notification = "2.3.3"
+tauri-plugin-notification = "2.6"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
 tokio-tungstenite = "0.30"
 secp256k1 = { version = "0.33", features = ["global-context"] }

@@ -433,12 +433,20 @@ export function DMView() {
   const [loadedOk, setLoadedOk] = useState(false);
   const [showRequests, setShowRequests] = useState(false);
 
-  // Handle navigation from ProfileView
+  // A conversation asked for from elsewhere: a profile's Message button, or a notification that was
+  // clicked. With Messages already open, the list and that conversation are read again, because a
+  // notification is about a message they do not hold. Nothing unsent is lost by it: text in the box
+  // holds a notification's click back (`launchCommands.ts`).
+  const [asked, setAsked] = useState(0);
+  const wasOpen = useRef(false);
   useEffect(() => {
     if (pendingDMPubkey) {
       setSelectedPubkey(pendingDMPubkey);
+      useNotificationsStore.getState().markDMRead(pendingDMPubkey);
       useUIStore.setState({ pendingDMPubkey: null });
+      if (wasOpen.current) { setAsked((n) => n + 1); setReloadKey((n) => n + 1); }
     }
+    wasOpen.current = true;
   }, [pendingDMPubkey]);
 
   // Load conversations
@@ -653,7 +661,7 @@ export function DMView() {
         // and a send that finished after a switch put the old conversation's
         // messages under the new one's name.
         <ThreadPanel
-          key={`${pubkey}:${shownSelected}`}
+          key={`${pubkey}:${shownSelected}:${asked}`}
           partnerPubkey={shownSelected}
           myPubkey={pubkey}
           focusOnMount={focusNext}
