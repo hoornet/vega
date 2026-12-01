@@ -5,7 +5,10 @@ import { useToastStore, goToView } from "../stores/toast";
 import { debug } from "./debug";
 import { MODAL_SELECTOR } from "./escapeKey";
 import { unsentTextNotice } from "./unsentText";
-import { readNostrReference, openNostrReference } from "./nostrLinks";
+import { readNostrReference, openNostrReference, type NostrReference } from "./nostrLinks";
+import { useNotificationsStore } from "../stores/notifications";
+import { currentAccount } from "./currentAccount";
+import type { NotificationTarget } from "./notifications";
 
 /**
  * How long `vega --compose` waits for a compose box that is not there yet. On a cold start the box
@@ -17,9 +20,10 @@ export const COMPOSE_HOLD_MS = 60_000;
  * What a launch of Vega asked for (`src-tauri/src/launch.rs`): `vega --compose` is
  * "compose", and a `nostr:` link is `{ open: "nostr:…" }`. A second launch hands its command
  * line to the running Vega and exits, so this is how a bar button, a keybinding, a script or a
- * link clicked in another app asks Vega for something.
+ * link clicked in another app asks Vega for something. A click on a desktop notification comes the
+ * same way, as `{ notification: … }`.
  */
-export type LaunchCommand = "compose" | { open: string };
+export type LaunchCommand = "compose" | { open: string } | { notification: NotificationTarget };
 
 /** The toast that stands for one link, from "Opening…" to what became of it. */
 const LINK_TOAST = "launch:link";
@@ -40,13 +44,15 @@ export function launchCommandsReady(): void {
   if (link) openLinkFromOutside(link);
 }
 
-/** Why a link cannot open now: an open dialog or text not sent yet (as for `--compose`), or null. */
-function linkHeldBack(): string | null {
+/** Why something from outside (`what`) cannot open now: an open dialog or text not sent yet (as for `--compose`), or null. */
+function heldBack(what: string, then: string): string | null {
   if (document.querySelector(MODAL_SELECTOR)) {
-    return "A dialog is open, so Vega didn't open the link. Close it, then open the link again.";
+    return `A dialog is open, so Vega didn't open ${what}. Close it, then ${then}.`;
   }
-  return unsentTextNotice("the link");
+  return unsentTextNotice(what);
 }
+const linkHeldBack = () => heldBack("the link", "open the link again");
+const notificationHeldBack = () => heldBack("the notification", "find it in Notifications or Messages");
 
 /**
  * Opens a `nostr:` link handed over from outside: what it names, never more (`openNostrReference`).
@@ -71,19 +77,26 @@ export function openLinkFromOutside(link: string): void {
     toasts.addToast("Vega can't open that link. It opens links to people, notes and articles.", "error", { key: LINK_TOAST });
     return;
   }
+  openReference(reference, linkHeldBack, "the link");
+}
+
+/** Opens what a reference names, once found, unless `held` says otherwise by then or something newer was asked for. */
+function openReference(reference: NostrReference, held: () => string | null, what: string, opened?: () => void): void {
+  const toasts = useToastStore.getState();
   const mine = ++latestLink;
   const newest = () => mine === latestLink;
-  if (reference.kind !== "profile") toasts.addToast("Opening the link…", "info", { autoCloseMs: 15_000, key: LINK_TOAST });
-  openNostrReference(reference, () => newest() && linkHeldBack() === null)
+  if (reference.kind !== "profile") toasts.addToast(`Opening ${what}…`, "info", { autoCloseMs: 15_000, key: LINK_TOAST });
+  openNostrReference(reference, () => newest() && held() === null)
     .then((outcome) => {
       if (outcome.status === "superseded") {
         // Not superseded but held back: say why, as before the lookup.
-        const heldNow = newest() ? linkHeldBack() : null;
+        const heldNow = newest() ? held() : null;
         if (heldNow) useToastStore.getState().addToast(heldNow, "info", { autoCloseMs: 6000, key: LINK_TOAST });
         return;
       }
       if (outcome.status === "opened") {
         useToastStore.getState().removeByKey(LINK_TOAST);
+        opened?.();
         return;
       }
       const where = outcome.hintsUnasked
@@ -96,14 +109,57 @@ export function openLinkFromOutside(link: string): void {
       );
     })
     .catch((err) => {
-      debug.warn("[launch] could not open a link:", err);
-      if (newest()) useToastStore.getState().addToast("Couldn't open that link.", "error", { key: LINK_TOAST });
+      debug.warn("[launch] could not open a reference:", err);
+      if (newest()) useToastStore.getState().addToast(`Couldn't open ${what}.`, "error", { key: LINK_TOAST });
     });
+}
+
+/**
+ * Opens what a clicked desktop notification was about: the note that mentioned you, the
+ * conversation, the new follower, or Notifications for a zap. It is held as a link is, and belongs
+ * to the account it was for: under another one it opens nothing and says so.
+ */
+export function openFromNotification(target: NotificationTarget): void {
+  const toasts = useToastStore.getState();
+  const say = (message: string) => { toasts.addToast(message, "info", { autoCloseMs: 6000, key: LINK_TOAST }); };
+  if (target.account !== currentAccount()) return say("That notification was for another account. Switch to it to see what it was about.");
+  const held = notificationHeldBack();
+  if (held) return say(held);
+  // Anything asked for before this is not wanted any more, a lookup still running included.
+  latestLink++;
+  toasts.removeByKey(LINK_TOAST);
+  const ui = useUIStore.getState();
+  switch (target.kind) {
+    case "mention": {
+      const id = target.id;
+      if (!id || !target.pubkey) return;
+      const note = useNotificationsStore.getState().notifications.find((e) => e.id === id);
+      // Opened from its notification is seen, as much as looked at on the page. Only once it has opened.
+      const seen = () => useNotificationsStore.getState().markRead(id);
+      // Clicked twice: it is open already, and a second entry would make Back look like nothing.
+      if (ui.currentView === "thread" && ui.selectedNote?.id === id) { seen(); return; }
+      if (note) { ui.openThread(note); seen(); }
+      else openReference({ kind: "note", id, author: target.pubkey, relays: [] }, () =>
+        target.account === currentAccount() ? notificationHeldBack() : "That notification was for another account.", "the note", seen);
+      return;
+    }
+    case "dm":
+      if (target.pubkey) ui.openDM(target.pubkey);
+      return;
+    case "follower":
+      if (!target.pubkey || (ui.currentView === "profile" && ui.selectedPubkey === target.pubkey)) return;
+      ui.openProfile(target.pubkey);
+      return;
+    case "zap":
+      ui.openView("notifications");
+      return;
+  }
 }
 
 export function runLaunchCommand(command: LaunchCommand): void {
   if (typeof command === "object") {
-    if (typeof command.open === "string") openLinkFromOutside(command.open);
+    if ("notification" in command) openFromNotification(command.notification);
+    else if (typeof command.open === "string") openLinkFromOutside(command.open);
     return;
   }
   switch (command) {

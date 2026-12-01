@@ -262,3 +262,30 @@ describe("DMView: message requests", () => {
     expect(notif.computeDMUnread).not.toHaveBeenCalled();
   });
 });
+
+// A clicked notification asks for a conversation. With Messages already open the message it is about
+// is one Messages has not read yet.
+describe("DMView: a conversation asked for from elsewhere", () => {
+  const THEM = "a".repeat(64);
+
+  it("reads the conversation and the list again when Messages was already open, and marks it read", async () => {
+    vi.mocked(fetchDMThread).mockClear();
+    notif.markDMRead.mockClear();
+    ui.pendingDMPubkey = THEM;
+    const { rerender } = render(<DMView />);
+    await settle();
+    expect(fetchDMThread).toHaveBeenCalledTimes(1);
+    expect(notif.markDMRead).toHaveBeenCalledWith(THEM);
+    await answerInbox([]);
+    ui.pendingDMPubkey = null;
+    rerender(<DMView />);
+    await settle();
+    expect(fetchDMThread).toHaveBeenCalledTimes(1);
+    const before = inbox.answer;
+    ui.pendingDMPubkey = THEM;
+    rerender(<DMView />);
+    await settle();
+    expect(fetchDMThread).toHaveBeenCalledTimes(2);
+    expect(inbox.answer).not.toBe(before);
+  });
+});

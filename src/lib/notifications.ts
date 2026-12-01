@@ -3,6 +3,7 @@ import {
   requestPermission,
   sendNotification,
 } from "@tauri-apps/plugin-notification";
+import { clipText } from "./utils";
 
 const SETTINGS_KEY = "wrystr_notification_settings";
 
@@ -37,14 +38,33 @@ export async function ensurePermission(): Promise<boolean> {
   return granted;
 }
 
-export async function notifyMention(authorName: string, preview: string): Promise<void> {
+/**
+ * What a notification was about. It travels in the notification and comes back with a click on it
+ * (`launch.rs` reads and checks it, `launchCommands.ts` opens it). Keys and an id only, no text:
+ * nothing here is shown.
+ */
+export interface NotificationTarget {
+  /** The account it was for. */
+  account: string;
+  kind: "mention" | "dm" | "zap" | "follower";
+  /** Who it is from, except for a zap. */
+  pubkey?: string | null;
+  /** The note, for a mention. */
+  id?: string | null;
+}
+
+/** Someone else's name in a title of ours. */
+const called = (name: string) => clipText(name, 40);
+
+const send = (title: string, body: string, target: NotificationTarget) =>
+  sendNotification({ title, body, extra: { ...target } });
+
+/** `preview` is ready to show (`noteForNotification`). */
+export async function notifyMention(authorName: string, preview: string, target: { account: string; pubkey: string; id: string }): Promise<void> {
   const settings = getNotificationSettings();
   if (!settings.mentions) return;
   if (!(await ensurePermission())) return;
-  sendNotification({
-    title: `${authorName} mentioned you`,
-    body: preview.slice(0, 120) || "New mention",
-  });
+  send(`${called(authorName)} mentioned you`, preview || "New mention", { kind: "mention", ...target });
 }
 
 /**
@@ -57,32 +77,23 @@ export async function notifyMention(authorName: string, preview: string): Promis
  * Takes no message content by design — mentions and zaps still show theirs,
  * which is public either way.
  */
-export async function notifyDM(authorName: string): Promise<void> {
+export async function notifyDM(authorName: string, target: { account: string; pubkey: string }): Promise<void> {
   const settings = getNotificationSettings();
   if (!settings.dms) return;
   if (!(await ensurePermission())) return;
-  sendNotification({
-    title: "New message",
-    body: `from ${authorName}`,
-  });
+  send("New message", `from ${called(authorName).replace(/</g, "‹")}`, { kind: "dm", ...target });
 }
 
-export async function notifyZap(senderName: string, amount: number): Promise<void> {
+export async function notifyZap(senderName: string, amount: number, target: { account: string }): Promise<void> {
   const settings = getNotificationSettings();
   if (!settings.zaps) return;
   if (!(await ensurePermission())) return;
-  sendNotification({
-    title: `${senderName} zapped you`,
-    body: `${amount.toLocaleString()} sats`,
-  });
+  send(`${called(senderName)} zapped you`, `${amount.toLocaleString()} sats`, { kind: "zap", ...target });
 }
 
-export async function notifyFollower(followerName: string): Promise<void> {
+export async function notifyFollower(followerName: string, target: { account: string; pubkey: string }): Promise<void> {
   const settings = getNotificationSettings();
   if (!settings.followers) return;
   if (!(await ensurePermission())) return;
-  sendNotification({
-    title: `${followerName} followed you`,
-    body: "You have a new follower",
-  });
+  send(`${called(followerName)} followed you`, "You have a new follower", { kind: "follower", ...target });
 }

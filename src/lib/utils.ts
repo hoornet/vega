@@ -22,6 +22,16 @@ export function clipText(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join("").trimEnd()}…` : text;
 }
 
+/** Cut someone else's words to `max` characters at the end of a word, with an ellipsis when cut. A word too long to leave out whole is cut. */
+export function clipWords(text: string, max: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  const cut = chars.slice(0, max - 1).join("");
+  // The cut may fall exactly between two words.
+  const space = /\s/.test(chars[max - 1]) ? cut.length : cut.search(/\s\S*$/);
+  return `${(space > cut.length / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
 /** End a sentence that ends in someone else's words: a full stop, unless they brought their own ending. Not "…." and not "!.". */
 export function endSentence(text: string): string {
   return /[.…!?]$/.test(text) ? text : `${text}.`;

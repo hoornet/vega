@@ -21,11 +21,15 @@
 //! can make a link, a web page included, so only its shape is accepted here, and the frontend
 //! only opens what it names: a profile, a note or an article, never anything that publishes.
 //!
+//! A click on a desktop notification is a command as well (`NotificationTarget`): it comes from
+//! the notification plugin, and says what the notification was about.
+//!
 //! Commands wait in a queue until the frontend takes them (`take_launch_commands`), and the
 //! frontend is told when one arrives (the `launch-command` event). An event sent before the
 //! webview listens is lost; a queue is not.
 
 use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// One thing a command line asked for.
@@ -36,6 +40,47 @@ pub enum LaunchCommand {
     Compose,
     /// Open what a `nostr:` link names, as `link` returns it.
     Open(String),
+    /// Open what a clicked desktop notification was about.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Notification(NotificationTarget),
+}
+
+/// What a desktop notification was about, as `src/lib/notifications.ts` wrote it into the
+/// notification and as it comes back with a click.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NotificationTarget {
+    /// The account the notification was for.
+    account: String,
+    /// One of `NOTIFICATION_KINDS`.
+    kind: String,
+    /// Who it is from, except for a zap.
+    pubkey: Option<String>,
+    /// The note, for a mention.
+    id: Option<String>,
+}
+
+const NOTIFICATION_KINDS: [&str; 4] = ["mention", "dm", "zap", "follower"];
+
+/// Reads the target a notification carries, or `None` when it carries none that is whole.
+/// Not called on macOS, where a click is not reported (`setup` in `lib.rs`).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn notification_target(extra: &HashMap<String, serde_json::Value>) -> Option<NotificationTarget> {
+    let text = |key: &str| extra.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+    let hex = |key: &str| {
+        text(key).filter(|v| v.len() == 64 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+    };
+    let target = NotificationTarget {
+        account: hex("account")?,
+        kind: text("kind").filter(|kind| NOTIFICATION_KINDS.contains(&kind.as_str()))?,
+        pubkey: hex("pubkey"),
+        id: hex("id"),
+    };
+    let whole = match target.kind.as_str() {
+        "mention" => target.pubkey.is_some() && target.id.is_some(),
+        "zap" => true,
+        _ => target.pubkey.is_some(),
+    };
+    whole.then_some(target)
 }
 
 /// The NIP-19 references a link may open: a profile, a note, an article. Anything else, an
@@ -246,6 +291,67 @@ mod tests {
             parse(&args(&["vega", &format!("nostr:{NPUB}"), "--compose", &format!("nostr:{note}")])),
             vec![LaunchCommand::Open(format!("nostr:{NPUB}")), LaunchCommand::Compose]
         );
+    }
+
+    fn extra(json: serde_json::Value) -> HashMap<String, serde_json::Value> {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn reads_what_a_notification_was_about() {
+        let (me, them, note) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let target = notification_target(&extra(serde_json::json!({
+            "account": me, "kind": "mention", "pubkey": them, "id": note,
+        })))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(LaunchCommand::Notification(target)).unwrap(),
+            serde_json::json!({ "notification": { "account": me, "kind": "mention", "pubkey": them, "id": note } })
+        );
+        for kind in ["dm", "follower"] {
+            assert!(notification_target(&extra(serde_json::json!({ "account": me, "kind": kind, "pubkey": them }))).is_some());
+            assert!(notification_target(&extra(serde_json::json!({ "account": me, "kind": kind }))).is_none());
+        }
+        assert!(notification_target(&extra(serde_json::json!({ "account": me, "kind": "zap" }))).is_some());
+    }
+
+    #[test]
+    fn a_notification_that_names_nothing_whole_opens_nothing() {
+        let (me, them) = ("a".repeat(64), "b".repeat(64));
+        for json in [
+            serde_json::json!({}),
+            serde_json::json!({ "kind": "zap" }),
+            serde_json::json!({ "account": me, "kind": "settings" }),
+            serde_json::json!({ "account": me, "kind": "mention", "pubkey": them }),
+            serde_json::json!({ "account": me, "kind": "dm", "pubkey": "not a key" }),
+            serde_json::json!({ "account": me, "kind": "dm", "pubkey": 7 }),
+            serde_json::json!({ "account": "A".repeat(64), "kind": "zap" }),
+        ] {
+            assert_eq!(notification_target(&extra(json.clone())), None, "{json}");
+        }
+    }
+
+    /// What the notification plugin (2.8.1) hands a Rust handler on a click, as its desktop side
+    /// builds it from the notification: the target must survive its reading of it.
+    #[test]
+    fn the_target_survives_the_plugins_own_reading() {
+        let me = "a".repeat(64);
+        let performed: tauri_plugin_notification::ActionPerformed = serde_json::from_value(serde_json::json!({
+            "actionId": "tap",
+            "inputValue": null,
+            "notification": {
+                "id": 7, "channelId": null, "title": "Carol zapped you", "body": "21 sats", "schedule": null,
+                "largeBody": null, "summary": null, "actionTypeId": null, "group": null, "groupSummary": false,
+                "sound": null, "inboxLines": [], "icon": null, "largeIcon": null, "iconColor": null,
+                "attachments": [], "extra": { "account": me, "kind": "zap" }, "ongoing": false,
+                "autoCancel": false, "silent": false, "when": null, "usesChronometer": false,
+                "chronometerCountDown": false,
+            },
+        }))
+        .unwrap();
+        assert_eq!(performed.action_id(), "tap");
+        let target = notification_target(performed.notification().unwrap().extra()).unwrap();
+        assert_eq!(target.kind, "zap");
     }
 
     #[test]

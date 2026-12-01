@@ -1238,6 +1238,27 @@ pub fn run() {
                 });
             }
 
+            // A click on a desktop notification brings Vega forward and opens what it was about,
+            // through the launch queue. Registering this also changes how the plugin shows every
+            // notification: with a click to report. Not on macOS, where it then holds a thread per
+            // notification until someone acts on it, which nobody here can try.
+            #[cfg(not(target_os = "macos"))]
+            {
+                use tauri_plugin_notification::NotificationExt;
+                let handle = app.handle().clone();
+                app.notification().on_action(move |performed| {
+                    if performed.action_id() != "tap" {
+                        return;
+                    }
+                    let target = performed.notification().and_then(|n| launch::notification_target(n.extra()));
+                    if let (Some(target), Some(pending)) = (target, handle.try_state::<launch::PendingLaunch>()) {
+                        pending.push(vec![launch::LaunchCommand::Notification(target)]);
+                    }
+                    show_main_window(&handle);
+                    let _ = handle.emit("launch-command", ());
+                })?;
+            }
+
             // ── SQLite ───────────────────────────────────────────────────────
             let data_dir = app.path().app_data_dir()?;
             let conn = open_db(data_dir.clone())

@@ -7,7 +7,9 @@ import { useNotificationsStore, notificationKind, type NotificationKind } from "
 import { useProfile } from "../../hooks/useProfile";
 import { timeAgo, nameOf } from "../../lib/utils";
 import { NoteCard } from "../feed/NoteCard";
-import { ZapRow, parseReceipt } from "../zap/ZapRow";
+import { ZapRow } from "../zap/ZapRow";
+import { parseReceipt } from "../../lib/zapReceipt";
+import { actorOf, showsNotification } from "../../lib/notificationRules";
 import { FollowRow } from "../follows/FollowRow";
 import { SkeletonNoteList } from "../shared/Skeleton";
 import { ViewHeader } from "../shared/ViewHeader";
@@ -19,11 +21,6 @@ type Tab = "all" | NotificationKind;
 
 /** How long the view is in front of you before what it shows counts as seen. */
 const SEEN_AFTER_MS = 1500;
-
-/** Who did the thing: the zapper for a receipt, else the event's author. */
-function actorOf(e: NDKEvent): string | null {
-  return notificationKind(e) === "zap" ? parseReceipt(e).senderPubkey : e.pubkey;
-}
 
 /** The line above each item that says what happened. "New" is said in words too, for a screen reader. */
 function Reason({ event, actor, isNew }: { event: NDKEvent; actor: string | null; isNew: boolean }) {
@@ -71,14 +68,8 @@ export function NotificationsView() {
   const [fresh, setFresh] = useState<Set<string>>(() => new Set());
   const isRead = (id: string) => readIds.has(id);
 
-  // Not your own doing (a zap from your own key included), and not from someone you muted.
-  const rows = notifications.filter((e) => {
-    if (e.pubkey === pubkey) return false;
-    const actor = actorOf(e);
-    if (actor === pubkey) return false;
-    if (actor && mutedPubkeys.includes(actor)) return false;
-    return !(notificationKind(e) === "mention" && contentMatchesMutedKeyword(e.content));
-  });
+  // Not your own doing, and not from someone you muted.
+  const rows = notifications.filter((e) => showsNotification(e, pubkey ?? "", { pubkeys: mutedPubkeys, matchesWord: contentMatchesMutedKeyword }));
   const held = notifications.filter((e) => e.pubkey !== pubkey);
   const ofTab = (list: NDKEvent[], t: Tab) => (t === "all" ? list : list.filter((e) => notificationKind(e) === t));
   // Unread: mentions and zaps by their read state; followers by whether they are still new.

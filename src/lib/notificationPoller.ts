@@ -1,11 +1,15 @@
 import { fetchMentions, fetchZapsReceived, fetchNewFollowers, fetchNewDMs, fetchProfile, ensureConnected } from "./nostr";
+import type { NDKEvent } from "@nostr-dev-kit/ndk";
 import { nameOf, shortNpub } from "./utils";
 import { notifyMention, notifyZap, notifyFollower, notifyDM, getNotificationSettings } from "./notifications";
-import { useNotificationsStore } from "../stores/notifications";
+import { useNotificationsStore, mutesFor } from "../stores/notifications";
+import { showsNotification } from "./notificationRules";
 import { dbSaveNotifications, dbNewestNotificationTs } from "./db";
 import { debug } from "./debug";
 import { mayAnnounce } from "./messageRequests";
 import { useMuteStore } from "../stores/mute";
+import { noteForNotification } from "./notificationText";
+import { withinTime } from "./timeLimit";
 
 const POLL_INTERVAL = 60_000; // 60 seconds
 
@@ -41,6 +45,10 @@ async function getProfileName(pubkey: string): Promise<string> {
   return shortNpub(pubkey);
 }
 
+/** A name inside a note. The notification does not wait long for one: it is not whose note it is. */
+const nameInNote = (pubkey: string): Promise<string> =>
+  withinTime(getProfileName(pubkey), 4000, "no name in time").catch(() => shortNpub(pubkey));
+
 async function pollOnce(pubkey: string) {
   // Skip polling if no relays are connected — avoids empty results
   try {
@@ -51,6 +59,8 @@ async function pollOnce(pubkey: string) {
     }
   } catch { return; }
 
+  // What is saved and what is announced are two things: the page decides what it shows each time.
+  const announced = (e: NDKEvent) => showsNotification(e, pubkey, mutesFor(pubkey));
   const now = Math.floor(Date.now() / 1000);
   const existingIds = new Set(
     useNotificationsStore.getState().notifications.map((e) => e.id!)
@@ -63,12 +73,16 @@ async function pollOnce(pubkey: string) {
     const newMentions = mentions.filter((e) => e.pubkey !== pubkey && !existingIds.has(e.id!));
     if (newMentions.length > 0) {
       dbSaveNotifications(newMentions.map((e) => JSON.stringify(e.rawEvent())), pubkey, "mention");
-      for (const e of newMentions) {
+      // Into the store, so the badge counts them and the next poll knows them: `since` is inclusive, so
+      // the relays return the newest one again every time. Until December 2026 this was a full sweep
+      // instead, which reaches back seven days only: an older mention (found after a week away) never
+      // got into the store and was announced every minute.
+      useNotificationsStore.getState().addNotifications(newMentions, pubkey);
+      for (const e of newMentions.filter(announced)) {
         const name = await getProfileName(e.pubkey);
-        notifyMention(name, e.content?.slice(0, 120) || "mentioned you").catch(() => {});
+        const preview = await noteForNotification(e.content ?? "", nameInNote);
+        notifyMention(name, preview, { account: pubkey, pubkey: e.pubkey, id: e.id! }).catch(() => {});
       }
-      // Only refresh the full store when there's actually something new to show
-      useNotificationsStore.getState().fetchNotifications(pubkey).catch(() => {});
     }
   } catch { /* non-critical */ }
 
@@ -81,7 +95,7 @@ async function pollOnce(pubkey: string) {
       dbSaveNotifications(newZaps.map((e) => JSON.stringify(e.rawEvent())), pubkey, "zap");
       // Into the store too, or the badge learns of them only at the next open or restart.
       useNotificationsStore.getState().addNotifications(newZaps, pubkey);
-      for (const e of newZaps) {
+      for (const e of newZaps.filter(announced)) {
         const desc = e.tags.find((t) => t[0] === "description")?.[1];
         let senderName = "Someone";
         let amount = 0;
@@ -94,7 +108,7 @@ async function pollOnce(pubkey: string) {
           } catch { /* malformed */ }
         }
         if (amount > 0) {
-          notifyZap(senderName, amount).catch(() => {});
+          notifyZap(senderName, amount, { account: pubkey }).catch(() => {});
         }
       }
     }
@@ -116,8 +130,7 @@ async function pollOnce(pubkey: string) {
       // Into the store, so the next poll's dedup by person sees them and the badge counts them
       useNotificationsStore.getState().addNotifications(newFollowers, pubkey);
       for (const e of newFollowers) {
-        const name = await getProfileName(e.pubkey);
-        notifyFollower(name).catch(() => {});
+        if (announced(e)) notifyFollower(await getProfileName(e.pubkey), { account: pubkey, pubkey: e.pubkey }).catch(() => {});
         useNotificationsStore.getState().addNewFollower(e.pubkey);
       }
     }
@@ -143,7 +156,7 @@ async function pollOnce(pubkey: string) {
           if (!mayAnnounce(pubkey, e.pubkey, muted)) continue;
           const name = await getProfileName(e.pubkey);
           // Sender only — the decrypted body never leaves the DM view.
-          notifyDM(name).catch(() => {});
+          notifyDM(name, { account: pubkey, pubkey: e.pubkey }).catch(() => {});
         }
         setDmHighWater(pubkey, Math.max(...newDMs.map((e) => e.created_at ?? since)));
       }

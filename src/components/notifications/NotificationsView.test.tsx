@@ -7,7 +7,10 @@ vi.mock("../../lib/db", () => ({ dbSaveNotifications: vi.fn(), dbLoadNotificatio
 const signer = vi.hoisted(() => ({ can: true }));
 vi.mock("../../stores/user", () => ({ useUserStore: () => ({ pubkey: "me", loggedIn: true }), useCanSign: () => signer.can }));
 const muted = vi.hoisted(() => ({ pubkeys: [] as string[] }));
-vi.mock("../../stores/mute", () => ({ useMuteStore: <T,>(pick: (s: { mutedPubkeys: string[]; contentMatchesMutedKeyword: () => boolean }) => T) => pick({ mutedPubkeys: muted.pubkeys, contentMatchesMutedKeyword: () => false }) }));
+vi.mock("../../stores/mute", () => {
+  const state = () => ({ mutedPubkeys: muted.pubkeys, listFor: "me", contentMatchesMutedKeyword: () => false });
+  return { useMuteStore: Object.assign(<T,>(pick: (s: ReturnType<typeof state>) => T) => pick(state()), { getState: state, subscribe: () => () => {} }) };
+});
 vi.mock("../../hooks/useProfile", () => ({ useProfile: (pk: string) => (pk === "alice" ? { name: "Alice" } : pk === "bob" ? { name: "Bob" } : pk === "carol" ? { name: "Carol" } : null) }));
 vi.mock("../../hooks/useNip05Verified", () => ({ useNip05Verified: () => "unknown" }));
 vi.mock("../shared/FollowButton", () => ({ FollowButton: () => null }));

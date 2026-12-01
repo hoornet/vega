@@ -7,6 +7,7 @@ import { widthFromPointer } from "../../lib/sidebarWidth";
 import { useUIStore, type View } from "../../stores/ui";
 import { useCanSign, useUserStore } from "../../stores/user";
 import { useNotificationsStore } from "../../stores/notifications";
+import { useMuteStore } from "../../stores/mute";
 import { useDraftStore } from "../../stores/drafts";
 import { useBookmarkStore } from "../../stores/bookmark";
 import { AccountSwitcher, CollapsedAccount } from "./AccountSwitcher";
@@ -64,7 +65,9 @@ export function Sidebar() {
   const canSign = useCanSign();
   const loggedIn = useUserStore((st) => st.loggedIn);
   // One badge: unread mentions and zaps, plus the new followers (they have no read state of their own).
-  const notifUnread = useNotificationsStore((s) => s.unreadCount + s.newFollowerPubkeys.size);
+  // Not those who are muted: the page does not list them, so looking could not clear them.
+  const mutedPubkeys = useMuteStore((s) => s.mutedPubkeys);
+  const notifUnread = useNotificationsStore((s) => s.unreadCount + [...s.newFollowerPubkeys].filter((pk) => !mutedPubkeys.includes(pk)).length);
   const dmUnreadCount = useNotificationsStore((s) => s.dmUnreadCount);
   const draftCount = useDraftStore((s) => s.drafts.length);
   const bookmarkUnread = useBookmarkStore((s) => s.unreadArticleCount());
@@ -121,7 +124,7 @@ export function Sidebar() {
         title={c ? item.label : undefined}
         aria-label={c ? (badge > 0 ? `${item.label}, ${badge} unread` : item.label) : undefined}
         aria-current={active ? "page" : undefined}
-        className={`w-full text-left h-9 px-3 flex items-center gap-2.5 text-ui transition-colors ${
+        className={`w-full text-left h-9 px-3 flex items-center gap-2 text-ui transition-colors ${
           active ? "text-accent bg-accent/10" : "text-text-muted hover:text-text hover:bg-text/8"
         }`}
       >
@@ -131,7 +134,9 @@ export function Sidebar() {
         </span>
         {!c && <span className="truncate">{item.label}</span>}
         {!c && badge > 0 && (
-          <span className="ml-auto text-micro bg-accent text-accent-text px-1.5 py-0.5 rounded-sm">{badge}<span className="sr-only"> unread</span></span>
+          // Into the row's own padding and with little of its own: at the narrowest width "Notifications" has to
+          // fit beside two digits.
+          <span className="ml-auto -mr-1 shrink-0 min-w-4 text-center text-micro bg-accent text-accent-text px-1 py-0.5 rounded-sm">{badge}<span className="sr-only"> unread</span></span>
         )}
       </button>
     );
