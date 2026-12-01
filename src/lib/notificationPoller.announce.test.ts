@@ -44,7 +44,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   relays.mentions = []; relays.zaps = []; relays.followers = []; desktop.sent = []; cache.newest = { mention: now() - 9 * DAY, zap: now() };
   localStorage.clear();
-  useNotificationsStore.setState({ notifications: [], currentPubkey: ME, unreadCount: 0, readIds: new Set() });
+  useNotificationsStore.setState({ notifications: [], currentPubkey: ME, unreadCount: 0, readIds: new Set(), newFollowersCount: 0, newFollowerPubkeys: new Set() });
   useMuteStore.setState({ mutedPubkeys: [], mutedKeywords: [], listFor: ME });
 });
 afterEach(() => { stopNotificationPoller(); vi.useRealTimers(); });
@@ -156,6 +156,8 @@ describe("a poll that comes back full", () => {
     await minutes(5);
     expect(desktop.sent).toHaveLength(5);
     expect(useNotificationsStore.getState().notifications).toHaveLength(8);
+    // On the badge too: new is judged by where the followers stood before the poll.
+    expect(useNotificationsStore.getState().newFollowerPubkeys.size).toBe(8);
   });
 
   it("does not sweep for an account that is no longer signed in", async () => {

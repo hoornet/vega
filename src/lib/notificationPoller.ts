@@ -79,6 +79,7 @@ async function pollOnce(pubkey: string) {
   const take = (what: string) => { taken.add(`${pubkey}:${what}`); };
   // A poll that came back full: see the sweep below.
   let burst = false;
+  let followersFrom: number | undefined;
   const now = Math.floor(Date.now() / 1000);
   const existingIds = new Set(
     useNotificationsStore.getState().notifications.map((e) => e.id!)
@@ -148,7 +149,7 @@ async function pollOnce(pubkey: string) {
     const newFollowers = followers.filter((e) => e.pubkey !== pubkey && !existingFollowerPubkeys.has(e.pubkey) && !isTaken(`follower:${e.pubkey}`));
     if (newFollowers.length > 0) {
       for (const e of newFollowers) take(`follower:${e.pubkey}`);
-      if (followers.length >= FOLLOWERS) burst = true;
+      if (followers.length >= FOLLOWERS) { burst = true; followersFrom = followersSince; }
       dbSaveNotifications(newFollowers.map((e) => JSON.stringify(e.rawEvent())), pubkey, "follower");
       // Into the store, so the next poll's dedup by person sees them and the badge counts them
       useNotificationsStore.getState().addNotifications(newFollowers, pubkey);
@@ -161,10 +162,10 @@ async function pollOnce(pubkey: string) {
 
   // More than one poll asks for, after a sleep or in a busy thread: the rest are older than what was
   // just saved, so no later poll would return them. One sweep brings them to the page and the badge,
-  // unannounced. After the three above, which it would otherwise overtake, and only for the account
+  // unannounced; the followers among them are new from where they stood before this poll. After the three above, which it would otherwise overtake, and only for the account
   // still signed in: for another one the store would change over to it.
   if (burst && useNotificationsStore.getState().currentPubkey === pubkey) {
-    useNotificationsStore.getState().fetchNotifications(pubkey).catch(() => {});
+    useNotificationsStore.getState().fetchNotifications(pubkey, followersFrom).catch(() => {});
   }
 
   // Direct messages. Unlike the types above these are not written to the

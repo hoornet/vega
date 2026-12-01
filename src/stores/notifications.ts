@@ -38,7 +38,8 @@ interface NotificationsState {
   newFollowerPubkeys: Set<string>;
 
   loadFromDb: (pubkey: string) => Promise<void>;
-  fetchNotifications: (pubkey: string) => Promise<void>;
+  /** `followersFrom`: where the followers stood, for a sweep that follows a poll which has saved some of the new ones already. */
+  fetchNotifications: (pubkey: string, followersFrom?: number) => Promise<void>;
   markRead: (eventId: string) => void;
   /** The ids that were looked at, as one change. */
   markReadMany: (eventIds: string[]) => void;
@@ -151,7 +152,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
     localStorage.removeItem(LEGACY_READ_KEY);
   },
 
-  fetchNotifications: async (pubkey: string) => {
+  fetchNotifications: async (pubkey: string, followersFrom?: number) => {
     const state = get();
     const isNewAccount = pubkey !== state.currentPubkey;
     if (isNewAccount) {
@@ -166,9 +167,9 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
       // contact list newer than that, from someone not yet among the followers held, is a new
       // follower, whichever path finds it. With nothing known yet (a first run), nobody is "new".
       const heldFollowers = get().notifications.filter((e) => e.kind === 3);
-      const followerMark = heldFollowers.length > 0
+      const followerMark = followersFrom ?? (heldFollowers.length > 0
         ? Math.max(...heldFollowers.map((e) => e.created_at ?? 0))
-        : await dbNewestNotificationTs(pubkey, "follower");
+        : await dbNewestNotificationTs(pubkey, "follower"));
       // Mentions, zaps received and the contact lists that name you, together. Before the tabs only
       // mentions were asked for on open; zaps and followers arrived through the poller alone. Zaps
       // take the same window as mentions: without one, fifty receipts of any age came back unread.
