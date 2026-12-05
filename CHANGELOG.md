@@ -2,6 +2,39 @@
 
 > Note: entries for v0.12.10 through v0.13.1 live in the [GitHub Releases](https://github.com/hoornet/vega/releases) notes; this file resumes at v0.13.2. The release notes on GitHub are the richer record — this file is the summary.
 
+## v0.17.0 — Vega from outside the window (2026-12-05)
+
+### Added
+- **One Vega at a time.** A second launch hands its command line to the running Vega over the session bus and exits (tauri-plugin-single-instance 2.5.5); it used to start a second complete Vega, with a second database connection and a built-in relay that could not bind its port (#185, #244).
+- **`vega --compose`** brings Vega forward with the compose box focused, whether Vega was open, in the tray or not running (a cold start waits up to a minute for the box). An open dialog or unsent text outside the home feed holds it back with a toast (#185).
+- **Start Vega when I log in** (Settings → Notifications): a login entry starts Vega with `--hidden`, the window built hidden and the page running as behind the tray. Not in development builds or the Flatpak, which say why; an entry the desktop switched off reads as off (#236).
+- **`nostr:` links open in Vega**: a person, a note or a NIP-23 article, from a browser or any app. Every package claims the scheme (the Windows installer registers Vega as its handler); a link only opens, never publishes or signs; relay hints are asked only with Relay reach on, at most three public `wss://` hosts. Search opens a pasted `nevent` or `naddr` the same way (#237).
+- **Mention suggestions**: `@` and a few letters in the compose box, a reply or an article comment suggest people, follows first, then the search relays; the pick is written as `nostr:npub1…` and the box names who is mentioned (#240).
+- **The assistant** (off by default, Settings → Assistant): `@vega` at the start of a note, a reply or a comment asks a model (Ollama, Claude or an OpenAI-compatible server) about what is on screen and streams a draft under the box. It never publishes; text starting with `@vega` is refused at publish while it is on. Keys live in the keychain under `vega-assistant` and go only to the address they were saved for; Vega asks before sending to a cloud model. Nothing by a muted person goes to the model, an open article or profile included (#238, #249).
+- **Message requests**: conversations with people you don't follow and never wrote to are listed apart, collapsed, uncounted and (once Messages has sorted them on this computer) unannounced, without loading their pictures; answering moves them to your messages. A request offers Mute, as does the bar of every other conversation; muted people are left out of Messages and never announced (#241).
+- **A click on a desktop notification opens what it was about** and marks a mention read (Linux and Windows). An open dialog or unsent text holds it, and under another account it opens nothing. The text shows names in place of keys, and no longer reaches the notification server as markup (#261).
+
+### Changed
+- **Payments check the invoice's amount** before the wallet is asked, for zaps, boosts and podcast streaming; an invoice for another amount, or none, is refused (#187).
+- **A zap that did not go out says so**, with the reason and Try again, and says when the payment may still arrive; every failure used to end in "Zapped!" (#187).
+- **Wallet payments** wait at most 8 s for the wallet relay, hear a reply that comes back at once, and close the relay connection when they end (#184).
+- **plugin-http's root list**: webpki-roots 1.0.10 and rustls-webpki 0.103.16 drop eMudhra's compromised roots and intermediates; Mozilla's other changes since 1.0.6 come with it: 19 more roots out (20 with eMudhra's), 4 in (#186).
+- The Support page names the developer's real account (#239).
+
+### Fixed
+- **A damaged `vega.db` or `relay.db` is set aside** (`*.corrupt-<time>`) and a fresh one started, as is one holding the other's tables; a SQLite database moves with its `-wal`, `-shm` and `-journal` or not at all, and a rename that fails partway is undone. Notifications read on this computer show as unread once after a rebuild (#215, #217).
+- Bunker logins from a one-time link reconnect at startup and on an account switch (a spent secret is left out of the second try), and a signer that is asking its user is waited for, up to 70 seconds. An answer that comes after the user went on to another account no longer takes over; a login approved by then is added to the accounts (#258).
+- A newest mention older than seven days was announced every minute. The badge and the desktop notifications ask the page's rule for muted people, muted words and one's own zaps. Back after opening a conversation leads to where it was opened from. "Notifications" is not cut beside its badge in a narrow sidebar (#261).
+- The mute and bookmark lists that builds before v0.16.2 kept for the whole computer went to every account added later, which published them under its own key; they go to the first account only and are then removed (#268).
+- An account change left the previous account's unread count and new followers on the Notifications badge; they are kept for that account's return (#268).
+- Fountain cards only for links whose host is Fountain's (#206).
+- An empty text box on Linux showed a sideways scrollbar under its placeholder (#241).
+
+### Maintenance
+- Tauri 2.12.7 and its plugins, React 19.3.1, rusqlite 0.43 (SQLite 3.54.1), zip 9.8.2, url 2.5.9, cookie 0.18.3, DOMPurify 3.4.18, marked 18.2.1, Tailwind 4.3.5, vite 8.3.8, vitest 5.1.2, jsdom 31 and the other weekly updates (#194, #195, #197, #205, #209, #214, #216, #224, #226, #234, #242, #246, #247, #252, #253, #254, #255, #256, #260).
+- `release.yml` runs with `permissions: {}`, checkouts set `persist-credentials: false`, and `test.yml` gains a `rust-macos` job (#206, #237).
+- README, ROADMAP, SECURITY, CONTRIBUTING and AGENTS brought up to date (#228, #248).
+
 ## v0.16.4 — The right update command (2026-10-21)
 
 ### Fixed

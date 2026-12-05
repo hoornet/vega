@@ -71,6 +71,11 @@
   </branding>
 
   <releases>
+    <release version="0.17.0" date="2026-12-05">
+      <description>
+        <p>Starting Vega again brings the running window forward, and vega --compose opens the compose box. Vega can start in the tray when you log in, and nostr: links from other apps open in it. Clicking a desktop notification opens what it is about. Typing @ suggests people to mention. Messages from strangers wait apart as message requests. An optional assistant drafts with a local or cloud model and never posts. Payments check the invoice amount before the wallet pays, a failed zap says why, a damaged cache is set aside and rebuilt, and an added account no longer publishes the mutes and bookmarks an older version kept for the whole computer.</p>
+      </description>
+    </release>
     <release version="0.16.4" date="2026-10-21">
       <description>
         <p>On Arch-based systems the update banner no longer suggests the AUR's development package: a package whose recipe says who built it names that package's update command, and any other is told to update with its package manager. The Flatpak no longer offers to update itself.</p>
