@@ -160,6 +160,27 @@ describe("a poll that comes back full", () => {
     expect(useNotificationsStore.getState().newFollowerPubkeys.size).toBe(8);
   });
 
+  // Seen on v0.17.0 RC7: Harpo's first poll ran after a switch to another account, and one of Harpo's
+  // new followers stayed on the other account's Notifications badge over an empty page.
+  it("runs no poll for an account that has gone, the first one included", async () => {
+    startNotificationPoller(ME);
+    stopNotificationPoller();
+    useNotificationsStore.setState({ currentPubkey: "f".repeat(64) });
+    relays.followers = [event(3, 1, now(), "c".repeat(64))];
+    relays.mentions = [mention("1", now())];
+    await minutes(3);
+    expect(desktop.sent).toEqual([]);
+    expect(useNotificationsStore.getState().newFollowerPubkeys.size).toBe(0);
+  });
+
+  it("holds a follower found for an account that went while the poll was on its way", async () => {
+    startNotificationPoller(ME);
+    relays.followers = [event(3, 1, now(), "c".repeat(64))];
+    useNotificationsStore.setState({ currentPubkey: "f".repeat(64) });
+    await minutes(2);
+    expect(useNotificationsStore.getState().newFollowerPubkeys.size).toBe(0);
+  });
+
   it("does not sweep for an account that is no longer signed in", async () => {
     startNotificationPoller(ME);
     useNotificationsStore.setState({ currentPubkey: "f".repeat(64) });

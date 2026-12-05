@@ -49,7 +49,8 @@ interface NotificationsState {
   isRead: (eventId: string) => boolean;
   markDMRead: (partnerPubkey: string) => void;
   computeDMUnread: (conversations: Array<{ partnerPubkey: string; lastAt: number }>) => void;
-  addNewFollower: (pubkey: string) => void;
+  /** `account`: whose follower this is. One for an account not in front is held for its return. */
+  addNewFollower: (pubkey: string, account: string) => void;
   /** Without an argument, everyone; with one, only those people. */
   clearNewFollowers: (pubkeys?: string[]) => void;
 }
@@ -235,7 +236,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
         }
       }
       for (const e of newEvents) {
-        if (e.kind === 3 && followerMark !== null && (e.created_at ?? 0) > followerMark) get().addNewFollower(e.pubkey);
+        if (e.kind === 3 && followerMark !== null && (e.created_at ?? 0) > followerMark) get().addNewFollower(e.pubkey, pubkey);
       }
 
       const merged = settle([...existing, ...newEvents]);
@@ -314,10 +315,15 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
     set({ dmUnreadCount });
   },
 
-  addNewFollower: (pubkey: string) => set((s) => ({
-    newFollowersCount: s.newFollowersCount + 1,
-    newFollowerPubkeys: new Set([...s.newFollowerPubkeys, pubkey]),
-  })),
+  addNewFollower: (pubkey: string, account: string) => set((s) => {
+    // A poll still on its way when the account changed: the follower is that account's, not this one's.
+    if (account !== s.currentPubkey) {
+      newFollowersHeld.set(account, new Set([...(newFollowersHeld.get(account) ?? []), pubkey]));
+      return {};
+    }
+    const next = new Set([...s.newFollowerPubkeys, pubkey]);
+    return { newFollowersCount: next.size, newFollowerPubkeys: next };
+  }),
   clearNewFollowers: (pubkeys) => set((s) => {
     if (!pubkeys) return { newFollowersCount: 0, newFollowerPubkeys: new Set<string>() };
     const left = new Set(s.newFollowerPubkeys);

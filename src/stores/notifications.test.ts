@@ -249,10 +249,13 @@ describe("the store's other doors", () => {
     expect(s().unreadCount).toBe(0);
     expect(s().newFollowerPubkeys.size).toBe(0);
     expect(s().newFollowersCount).toBe(0);
-    s().addNewFollower("erin");
+    s().addNewFollower("erin", "other");
+    // A poll for the account before, still on its way: held for that account, not shown here.
+    s().addNewFollower("frank", ME);
+    expect([...s().newFollowerPubkeys]).toEqual(["erin"]);
     vi.mocked(fetchMentions).mockImplementation(answering([]));
     const back = s().fetchNotifications(ME);
-    expect([...s().newFollowerPubkeys].sort()).toEqual(["carol", "dave"]);
+    expect([...s().newFollowerPubkeys].sort()).toEqual(["carol", "dave", "frank"]);
     await vi.advanceTimersByTimeAsync(3100);
     await back;
     await s().loadFromDb("other");

@@ -28,6 +28,8 @@ const taken = new Set<string>();
 export const forgetTaken = () => taken.clear();
 
 let intervalId: ReturnType<typeof setInterval> | null = null;
+/** The first poll, a while after an account comes in; cancelled with the interval when it goes. */
+let firstPollId: ReturnType<typeof setTimeout> | null = null;
 
 // How far we've already notified for DMs, per account. Only a unix timestamp is
 // stored — decrypted message content never leaves memory, unlike the other
@@ -155,7 +157,7 @@ async function pollOnce(pubkey: string) {
       useNotificationsStore.getState().addNotifications(newFollowers, pubkey);
       for (const e of newFollowers) {
         if (announced(e)) notifyFollower(await getProfileName(e.pubkey), { account: pubkey, pubkey: e.pubkey }).catch(() => {});
-        useNotificationsStore.getState().addNewFollower(e.pubkey);
+        useNotificationsStore.getState().addNewFollower(e.pubkey, pubkey);
       }
     }
   } catch { /* non-critical */ }
@@ -210,11 +212,17 @@ export function startNotificationPoller(pubkey: string) {
   // Delay the first poll to give the app and relays time to fully initialize.
   // 8s was too aggressive — it would fire a heavy fetchNotifications during the
   // initial feed load, contributing to the login memory spike.
-  setTimeout(() => pollOnce(pubkey).catch(() => {}), 90_000);
+  firstPollId = setTimeout(() => { firstPollId = null; pollOnce(pubkey).catch(() => {}); }, 90_000);
   intervalId = setInterval(() => pollOnce(pubkey).catch(() => {}), POLL_INTERVAL);
 }
 
 export function stopNotificationPoller() {
+  // Until December 2026 the first poll was left to run: switching accounts within 90 seconds of
+  // the last change ran a poll for the account that had gone, while the next one was in front.
+  if (firstPollId !== null) {
+    clearTimeout(firstPollId);
+    firstPollId = null;
+  }
   if (intervalId !== null) {
     clearInterval(intervalId);
     intervalId = null;
