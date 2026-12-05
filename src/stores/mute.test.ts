@@ -70,6 +70,104 @@ describe("reading the mute list", () => {
     expect(muted()).toEqual(["a", "old"]);
     expect(lastPublished()).toEqual([10000, [["p", "a"], ["p", "old"]], ""]);
   });
+
+  it("gives the old computer-wide list to the first account only, then lets go of it", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["old"]);
+    await published();
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+    vi.mocked(publishReplaceableList).mockClear();
+    setCurrentAccount("other");
+    await useMuteStore.getState().fetchMuteList("other");
+    await published();
+    expect(muted()).toEqual([]);
+    expect(publishReplaceableList).not.toHaveBeenCalled();
+  });
+
+  it("does not give a list an earlier build already handed over to the next account, and lets go of it", async () => {
+    // v0.16.2 to v0.16.4 handed it over and kept it: another account here holds a list.
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    localStorage.setItem("wrystr_mute_list_first", JSON.stringify({ tags: [["p", "old"]], content: "", createdAt: 100 }));
+    localStorage.setItem("wrystr_mute_changes_first", "{}");
+    await useMuteStore.getState().fetchMuteList("me");
+    await published();
+    expect(muted()).toEqual([]);
+    expect(publishReplaceableList).not.toHaveBeenCalled();
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+  });
+
+  it("leaves the old list to an account that can sign: a read-only one neither takes it nor counts as holding it", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "viewer", loginType: "pubkey" }, { pubkey: "me", loginType: "nsec" }]));
+    setCurrentAccount("viewer");
+    relaysHold([["p", "theirs"]]);
+    await useMuteStore.getState().fetchMuteList("viewer");
+    expect(muted()).toEqual(["theirs"]);
+    expect(localStorage.getItem("wrystr_mutes")).not.toBeNull();
+    // The viewer now keeps the relays' copy of its own list; that does not make the old list taken.
+    expect(localStorage.getItem("wrystr_mute_list_viewer")).not.toBeNull();
+    setCurrentAccount("me");
+    relaysHoldNone();
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["old"]);
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+  });
+
+  // From review (Codex): read-only after the upgrade, then the same account signed in with its key.
+  it("gives the old list to an account that was read-only first and signs in with its key later", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "me", loginType: "pubkey" }]));
+    relaysHoldNone();
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual([]);
+    expect(localStorage.getItem("wrystr_mute_list_me")).not.toBeNull(); // the read-only load kept the relays' copy
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "me", loginType: "nsec" }]));
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["old"]);
+    await published();
+    expect(lastPublished()).toEqual([10000, [["p", "old"]], ""]);
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+    expect(localStorage.getItem("wrystr_mutes_not_taken_by")).toBeNull();
+  });
+
+  it("counts the relays' copy this account saved as having taken the old list", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    localStorage.setItem("wrystr_mute_list_me", JSON.stringify({ tags: [["p", "a"]], content: "", createdAt: 100 }));
+    relaysHold([["p", "a"]]);
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["a"]);
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+  });
+
+  it("keeps the old list for the next start when the changes cannot be saved", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.startsWith("wrystr_mute_changes_")) throw new DOMException("full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    });
+    try {
+      await useMuteStore.getState().fetchMuteList("me");
+    } finally {
+      full.mockRestore();
+    }
+    expect(localStorage.getItem("wrystr_mutes")).not.toBeNull();
+    // From review (Codex): the load still kept the relays' copy, which must not read as "taken" next time.
+    expect(localStorage.getItem("wrystr_mute_list_me")).not.toBeNull();
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["old"]);
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+  });
+
+  it("does not give the account that took it the old list again", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old", "kept"]));
+    // It took them under an earlier build and has unmuted "old" since; not published yet.
+    localStorage.setItem("wrystr_mute_changes_me", JSON.stringify({ p: { add: ["kept"], remove: ["old"] } }));
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["kept"]);
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+  });
 });
 
 describe("muting and the relays", () => {

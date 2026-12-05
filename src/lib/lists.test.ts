@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { tagValues, recordChange, withListChanges, hasChanges, noChanges, parseStoredChanges } from "./lists";
+import { tagValues, recordChange, withListChanges, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount } from "./lists";
 
 const base = [["p", "a"], ["p", "b"], ["t", "spam"], ["e", "note1"], ["word", "crypto"]];
 
@@ -46,5 +46,21 @@ describe("parseStoredChanges", () => {
     expect(parseStoredChanges("{")).toEqual({});
     expect(parseStoredChanges("[1]")).toEqual({});
     expect(parseStoredChanges(JSON.stringify({ p: { add: ["a", 1], remove: null }, e: "x" }))).toEqual({ p: { add: ["a"], remove: [] } });
+  });
+});
+
+describe("listHeldByAnotherAccount", () => {
+  const prefixes = ["wrystr_mute_list_", "wrystr_mute_changes_"];
+  it("is true when another account keeps the list or its changes here", () => {
+    expect(listHeldByAnotherAccount(["wrystr_mute_list_first"], prefixes, "me")).toBe(true);
+    expect(listHeldByAnotherAccount(["x", "wrystr_mute_changes_first"], prefixes, "me")).toBe(true);
+  });
+  it("is false for this account's own keys, other lists and bare prefixes", () => {
+    expect(listHeldByAnotherAccount(["wrystr_mute_list_me", "wrystr_mute_changes_me"], prefixes, "me")).toBe(false);
+    expect(listHeldByAnotherAccount(["wrystr_bookmark_list_first", "wrystr_mutes", "wrystr_mute_list_"], prefixes, "me")).toBe(false);
+    expect(listHeldByAnotherAccount([], prefixes, "me")).toBe(false);
+  });
+  it("does not count an account that cannot sign", () => {
+    expect(listHeldByAnotherAccount(["wrystr_mute_list_viewer"], prefixes, "me", (pk) => pk === "viewer")).toBe(false);
   });
 });

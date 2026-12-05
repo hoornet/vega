@@ -78,6 +78,65 @@ describe("fetchBookmarks: how the load ended", () => {
     expect(state().bookmarkedArticleAddrs).toEqual(["30023:pk:old"]);
     expect(lastPublished()).toEqual([10003, [["e", "n1"], ["e", "old-note"], ["a", "30023:pk:old"]], ""]);
   });
+
+  it("gives the old computer-wide bookmarks to the first account only, then lets go of them", async () => {
+    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
+    localStorage.setItem("wrystr_bookmarks_articles", JSON.stringify(["30023:pk:old"]));
+    await state().fetchBookmarks("me");
+    expect(state().bookmarkedIds).toEqual(["old-note"]);
+    expect(localStorage.getItem("wrystr_bookmarks")).toBeNull();
+    expect(localStorage.getItem("wrystr_bookmarks_articles")).toBeNull();
+    setCurrentAccount("other");
+    await state().fetchBookmarks("other");
+    expect(state().bookmarkedIds).toEqual([]);
+    expect(state().bookmarkedArticleAddrs).toEqual([]);
+  });
+
+  it("leaves the old bookmarks to an account that can sign", async () => {
+    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "viewer", loginType: "pubkey" }]));
+    setCurrentAccount("viewer");
+    await state().fetchBookmarks("viewer");
+    expect(state().bookmarkedIds).toEqual([]);
+    expect(localStorage.getItem("wrystr_bookmarks")).not.toBeNull();
+  });
+
+  it("gives the old bookmarks to an account that was read-only first and signs in with its key later", async () => {
+    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "me", loginType: "pubkey" }]));
+    await state().fetchBookmarks("me");
+    expect(state().bookmarkedIds).toEqual([]);
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "me", loginType: "nsec" }]));
+    await state().fetchBookmarks("me");
+    expect(state().bookmarkedIds).toEqual(["old-note"]);
+    expect(localStorage.getItem("wrystr_bookmarks")).toBeNull();
+  });
+
+  it("hands the old bookmarks over at the next load when they could not be saved", async () => {
+    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.startsWith("wrystr_bookmark_changes_")) throw new DOMException("full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    });
+    try {
+      await state().fetchBookmarks("me");
+    } finally {
+      full.mockRestore();
+    }
+    expect(localStorage.getItem("wrystr_bookmarks")).not.toBeNull();
+    await state().fetchBookmarks("me");
+    expect(state().bookmarkedIds).toEqual(["old-note"]);
+    expect(localStorage.getItem("wrystr_bookmarks")).toBeNull();
+  });
+
+  it("does not give bookmarks an earlier build already handed over to the next account, and lets go of them", async () => {
+    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
+    localStorage.setItem("wrystr_bookmark_changes_first", "{}");
+    await state().fetchBookmarks("me");
+    expect(state().bookmarkedIds).toEqual([]);
+    expect(localStorage.getItem("wrystr_bookmarks")).toBeNull();
+  });
 });
 
 describe("fetchBookmarks: what is known while it is asking", () => {

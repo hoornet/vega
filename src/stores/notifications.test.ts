@@ -238,4 +238,27 @@ describe("the store's other doors", () => {
     s().clearNewFollowers();
     expect(s().newFollowerPubkeys.size).toBe(0);
   });
+
+  // Seen on v0.17.0 RC6: a bunker account just added showed "6" on Notifications, the six new
+  // followers of the account before it, and its page said "No notifications yet."
+  it("does not carry one account's counts and new followers to the next, and gives them back on return", async () => {
+    const s = () => useNotificationsStore.getState();
+    useNotificationsStore.setState({ notifications: [mention("a")], unreadCount: 1, newFollowerPubkeys: new Set(["carol", "dave"]), newFollowersCount: 2 });
+    await s().loadFromDb("other");
+    expect(s().currentPubkey).toBe("other");
+    expect(s().unreadCount).toBe(0);
+    expect(s().newFollowerPubkeys.size).toBe(0);
+    expect(s().newFollowersCount).toBe(0);
+    s().addNewFollower("erin", "other");
+    // A poll for the account before, still on its way: held for that account, not shown here.
+    s().addNewFollower("frank", ME);
+    expect([...s().newFollowerPubkeys]).toEqual(["erin"]);
+    vi.mocked(fetchMentions).mockImplementation(answering([]));
+    const back = s().fetchNotifications(ME);
+    expect([...s().newFollowerPubkeys].sort()).toEqual(["carol", "dave", "frank"]);
+    await vi.advanceTimersByTimeAsync(3100);
+    await back;
+    await s().loadFromDb("other");
+    expect([...s().newFollowerPubkeys]).toEqual(["erin"]);
+  });
 });
