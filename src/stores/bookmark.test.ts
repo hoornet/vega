@@ -78,6 +78,27 @@ describe("fetchBookmarks: how the load ended", () => {
     expect(state().bookmarkedArticleAddrs).toEqual(["30023:pk:old"]);
     expect(lastPublished()).toEqual([10003, [["e", "n1"], ["e", "old-note"], ["a", "30023:pk:old"]], ""]);
   });
+
+  it("gives the old computer-wide bookmarks to the first account only, then lets go of them", async () => {
+    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
+    localStorage.setItem("wrystr_bookmarks_articles", JSON.stringify(["30023:pk:old"]));
+    await state().fetchBookmarks("me");
+    expect(state().bookmarkedIds).toEqual(["old-note"]);
+    expect(localStorage.getItem("wrystr_bookmarks")).toBeNull();
+    expect(localStorage.getItem("wrystr_bookmarks_articles")).toBeNull();
+    setCurrentAccount("other");
+    await state().fetchBookmarks("other");
+    expect(state().bookmarkedIds).toEqual([]);
+    expect(state().bookmarkedArticleAddrs).toEqual([]);
+  });
+
+  it("does not give bookmarks an earlier build already handed over to the next account, and lets go of them", async () => {
+    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
+    localStorage.setItem("wrystr_bookmark_changes_first", "{}");
+    await state().fetchBookmarks("me");
+    expect(state().bookmarkedIds).toEqual([]);
+    expect(localStorage.getItem("wrystr_bookmarks")).toBeNull();
+  });
 });
 
 describe("fetchBookmarks: what is known while it is asking", () => {

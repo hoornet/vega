@@ -70,6 +70,41 @@ describe("reading the mute list", () => {
     expect(muted()).toEqual(["a", "old"]);
     expect(lastPublished()).toEqual([10000, [["p", "a"], ["p", "old"]], ""]);
   });
+
+  it("gives the old computer-wide list to the first account only, then lets go of it", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["old"]);
+    await published();
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+    vi.mocked(publishReplaceableList).mockClear();
+    setCurrentAccount("other");
+    await useMuteStore.getState().fetchMuteList("other");
+    await published();
+    expect(muted()).toEqual([]);
+    expect(publishReplaceableList).not.toHaveBeenCalled();
+  });
+
+  it("does not give a list an earlier build already handed over to the next account, and lets go of it", async () => {
+    // v0.16.2 to v0.16.4 handed it over and kept it: another account here holds a list.
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    localStorage.setItem("wrystr_mute_list_first", JSON.stringify({ tags: [["p", "old"]], content: "", createdAt: 100 }));
+    localStorage.setItem("wrystr_mute_changes_first", "{}");
+    await useMuteStore.getState().fetchMuteList("me");
+    await published();
+    expect(muted()).toEqual([]);
+    expect(publishReplaceableList).not.toHaveBeenCalled();
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+  });
+
+  it("does not give the account that took it the old list again", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old", "kept"]));
+    // It took them under an earlier build and has unmuted "old" since; not published yet.
+    localStorage.setItem("wrystr_mute_changes_me", JSON.stringify({ p: { add: ["kept"], remove: ["old"] } }));
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["kept"]);
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+  });
 });
 
 describe("muting and the relays", () => {

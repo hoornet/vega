@@ -4,7 +4,7 @@ import { type LoadOutcome } from "../lib/listLoad";
 import { useToastStore } from "./toast";
 import { forThisAccount } from "../lib/toastActions";
 import { currentAccount, stillAccount } from "../lib/currentAccount";
-import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, type ListChanges, type ListSnapshot } from "../lib/lists";
+import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, type ListChanges, type ListSnapshot } from "../lib/lists";
 import { parseStoredContactList } from "../lib/contacts";
 import { debug } from "../lib/debug";
 
@@ -20,7 +20,7 @@ import { debug } from "../lib/debug";
 // have been read. See `lib/lists.ts` and the contact list section of CLAUDE.md.
 
 const BOOKMARK_KIND = 10003;
-/** The lists older builds kept for the whole computer; their entries become this account's changes, once. */
+/** The lists older builds kept for the whole computer; their entries become the first account's changes, and they are then removed. */
 const LEGACY_IDS_KEY = "wrystr_bookmarks";
 const LEGACY_ADDRS_KEY = "wrystr_bookmarks_articles";
 const baseKey = (pubkey: string) => `wrystr_bookmark_list_${pubkey}`;
@@ -35,8 +35,8 @@ function saveBase(pubkey: string, base: ListSnapshot): void {
 function loadChanges(pubkey: string): ListChanges {
   try { return parseStoredChanges(localStorage.getItem(changesKey(pubkey))); } catch { return {}; }
 }
-function saveChanges(pubkey: string, changes: ListChanges): void {
-  try { localStorage.setItem(changesKey(pubkey), JSON.stringify(changes)); } catch { /* storage full: the change is shown, and lost at restart */ }
+function saveChanges(pubkey: string, changes: ListChanges): boolean {
+  try { localStorage.setItem(changesKey(pubkey), JSON.stringify(changes)); return true; } catch { /* storage full: the change is shown, and lost at restart */ return false; }
 }
 
 function legacyList(key: string): string[] {
@@ -48,13 +48,27 @@ function legacyList(key: string): string[] {
   }
 }
 
-/** The bookmarks an older build kept, taken as this account's changes the first time it is seen here. */
+/**
+ * The bookmarks an older build kept for the whole computer, taken as this
+ * account's changes if no account here has taken them yet, then let go of.
+ * Only the first account gets them: see `listHeldByAnotherAccount`.
+ */
 function adoptLegacyBookmarks(pubkey: string): void {
-  if (loadBase(pubkey) || hasChanges(loadChanges(pubkey))) return;
-  let changes = noChanges();
-  for (const id of legacyList(LEGACY_IDS_KEY)) changes = recordChange(changes, "e", { add: id });
-  for (const addr of legacyList(LEGACY_ADDRS_KEY)) changes = recordChange(changes, "a", { add: addr });
-  if (hasChanges(changes)) saveChanges(pubkey, changes);
+  let present = false;
+  try { present = localStorage.getItem(LEGACY_IDS_KEY) !== null || localStorage.getItem(LEGACY_ADDRS_KEY) !== null; } catch { return; }
+  if (!present) return;
+  const taken = loadBase(pubkey) !== null || hasChanges(loadChanges(pubkey))
+    || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey);
+  if (!taken) {
+    let changes = noChanges();
+    for (const id of legacyList(LEGACY_IDS_KEY)) changes = recordChange(changes, "e", { add: id });
+    for (const addr of legacyList(LEGACY_ADDRS_KEY)) changes = recordChange(changes, "a", { add: addr });
+    if (hasChanges(changes) && !saveChanges(pubkey, changes)) return; // kept for the next start
+  }
+  try {
+    localStorage.removeItem(LEGACY_IDS_KEY);
+    localStorage.removeItem(LEGACY_ADDRS_KEY);
+  } catch { /* read again next time, and found taken */ }
 }
 
 /** This account's bookmarks as this device knows them: the relays' list with this device's changes. */

@@ -12,7 +12,7 @@
 //   2. Nothing is published while the relays' list is not known. "They have
 //      none" and "they did not all answer" are different results.
 //
-// Nothing here touches the network.
+// Nothing here touches the network; `storedKeys` reads localStorage.
 
 import type { ContactListSnapshot } from "./contacts";
 
@@ -65,6 +65,37 @@ export function withListChanges(base: string[][], changes: ListChanges): string[
     for (const v of add) if (!have.has(v)) { tags.push([name, v]); have.add(v); }
   }
   return tags;
+}
+
+/**
+ * Whether another account on this computer already keeps this list here
+ * (its relays' copy or its own changes), under keys `<prefix><pubkey>`.
+ * Builds before v0.16.2 kept one mute list and one bookmark list for the
+ * whole computer. That list belongs to the first account that takes it over;
+ * once any account keeps a list of its own, it has been taken. From v0.16.2
+ * to v0.16.4 every account added later was given it as well, and published
+ * it under its own key, which put one person's mutes and bookmarks on all
+ * their accounts for anyone to compare.
+ */
+export function listHeldByAnotherAccount(storedKeys: Iterable<string>, prefixes: string[], pubkey: string): boolean {
+  for (const key of storedKeys) {
+    for (const prefix of prefixes) {
+      if (key.startsWith(prefix) && key.length > prefix.length && key.slice(prefix.length) !== pubkey) return true;
+    }
+  }
+  return false;
+}
+
+/** Every key in localStorage; none when it cannot be read. */
+export function storedKeys(): string[] {
+  const out: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k !== null) out.push(k);
+    }
+  } catch { /* storage blocked: nothing known */ }
+  return out;
 }
 
 /** A stored record of changes, read strictly: anything odd is no record. */

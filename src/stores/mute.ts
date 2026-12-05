@@ -3,7 +3,7 @@ import { fetchReplaceableList, publishReplaceableList, type ListResult } from ".
 import { useToastStore } from "./toast";
 import { forThisAccount } from "../lib/toastActions";
 import { currentAccount, stillAccount } from "../lib/currentAccount";
-import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, type ListChanges, type ListSnapshot } from "../lib/lists";
+import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, type ListChanges, type ListSnapshot } from "../lib/lists";
 import { parseStoredContactList } from "../lib/contacts";
 import { debug } from "../lib/debug";
 
@@ -20,7 +20,7 @@ import { debug } from "../lib/debug";
 
 const MUTE_KIND = 10000;
 const KEYWORDS_KEY = "wrystr_muted_keywords";
-/** The one list older builds kept for the whole computer; its entries become this account's changes, once. */
+/** The one list older builds kept for the whole computer; its entries become the first account's changes, and it is then removed. */
 const LEGACY_KEY = "wrystr_mutes";
 const baseKey = (pubkey: string) => `wrystr_mute_list_${pubkey}`;
 const changesKey = (pubkey: string) => `wrystr_mute_changes_${pubkey}`;
@@ -34,22 +34,32 @@ function saveBase(pubkey: string, base: ListSnapshot): void {
 function loadChanges(pubkey: string): ListChanges {
   try { return parseStoredChanges(localStorage.getItem(changesKey(pubkey))); } catch { return {}; }
 }
-function saveChanges(pubkey: string, changes: ListChanges): void {
-  try { localStorage.setItem(changesKey(pubkey), JSON.stringify(changes)); } catch { /* storage full: the change is shown, and lost at restart */ }
+function saveChanges(pubkey: string, changes: ListChanges): boolean {
+  try { localStorage.setItem(changesKey(pubkey), JSON.stringify(changes)); return true; } catch { /* storage full: the change is shown, and lost at restart */ return false; }
 }
 
-/** The mutes an older build kept, taken as this account's changes the first time it is seen here. */
+/**
+ * The mutes an older build kept for the whole computer, taken as this
+ * account's changes if no account here has taken them yet, then let go of.
+ * Only the first account gets them: see `listHeldByAnotherAccount`.
+ */
 function adoptLegacyMutes(pubkey: string): void {
-  if (loadBase(pubkey) || hasChanges(loadChanges(pubkey))) return;
+  let raw: string | null = null;
+  try { raw = localStorage.getItem(LEGACY_KEY); } catch { return; }
+  if (raw === null) return;
   let legacy: string[] = [];
   try {
-    const parsed: unknown = JSON.parse(localStorage.getItem(LEGACY_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(raw);
     legacy = Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === "string") : [];
   } catch { /* nothing to adopt */ }
-  if (legacy.length === 0) return;
-  let changes = noChanges();
-  for (const pk of legacy) changes = recordChange(changes, "p", { add: pk });
-  saveChanges(pubkey, changes);
+  const taken = loadBase(pubkey) !== null || hasChanges(loadChanges(pubkey))
+    || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey);
+  if (!taken && legacy.length > 0) {
+    let changes = noChanges();
+    for (const pk of legacy) changes = recordChange(changes, "p", { add: pk });
+    if (!saveChanges(pubkey, changes)) return; // kept for the next start
+  }
+  try { localStorage.removeItem(LEGACY_KEY); } catch { /* read again next time, and found taken */ }
 }
 
 /** What this account mutes, as this device knows it: the relays' list with this device's changes. */
