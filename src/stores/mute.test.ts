@@ -114,6 +114,23 @@ describe("reading the mute list", () => {
     expect(localStorage.getItem("wrystr_mutes")).toBeNull();
   });
 
+  // From review (Codex): read-only after the upgrade, then the same account signed in with its key.
+  it("gives the old list to an account that was read-only first and signs in with its key later", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "me", loginType: "pubkey" }]));
+    relaysHoldNone();
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual([]);
+    expect(localStorage.getItem("wrystr_mute_list_me")).not.toBeNull(); // the read-only load kept the relays' copy
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "me", loginType: "nsec" }]));
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["old"]);
+    await published();
+    expect(lastPublished()).toEqual([10000, [["p", "old"]], ""]);
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+    expect(localStorage.getItem("wrystr_mutes_skipped_read_only")).toBeNull();
+  });
+
   it("counts the relays' copy this account saved as having taken the old list", async () => {
     localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
     localStorage.setItem("wrystr_mute_list_me", JSON.stringify({ tags: [["p", "a"]], content: "", createdAt: 100 }));

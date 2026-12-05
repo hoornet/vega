@@ -84,7 +84,7 @@ export function listHeldByAnotherAccount(
     for (const prefix of prefixes) {
       if (!key.startsWith(prefix) || key.length <= prefix.length) continue;
       const owner = key.slice(prefix.length);
-      // A read-only account keeps the relays' copy of its own list, but never took the old one.
+      // An account that skipped the old list while read-only keeps the relays' copy of its own, but never took it.
       if (owner !== pubkey && !readOnly(owner)) return true;
     }
   }
@@ -107,6 +107,28 @@ export function savedAsReadOnly(pubkey: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The accounts that loaded a list while read-only and so skipped the old
+ * computer-wide one, under `key`. The relays' copy such an account keeps does
+ * not mean it took the old list, even once the same account signs in with its
+ * key: being read-only is not a property of the account for good.
+ */
+export function readOnlySkips(key: string): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    return new Set(Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function recordReadOnlySkip(key: string, pubkey: string): void {
+  const skips = readOnlySkips(key);
+  if (skips.has(pubkey)) return;
+  skips.add(pubkey);
+  try { localStorage.setItem(key, JSON.stringify([...skips])); } catch { /* storage full: the old list waits all the same */ }
 }
 
 /** Every key in localStorage; none when it cannot be read. */

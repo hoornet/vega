@@ -4,7 +4,7 @@ import { type LoadOutcome } from "../lib/listLoad";
 import { useToastStore } from "./toast";
 import { forThisAccount } from "../lib/toastActions";
 import { currentAccount, stillAccount } from "../lib/currentAccount";
-import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, savedAsReadOnly, type ListChanges, type ListSnapshot } from "../lib/lists";
+import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, savedAsReadOnly, readOnlySkips, recordReadOnlySkip, type ListChanges, type ListSnapshot } from "../lib/lists";
 import { parseStoredContactList } from "../lib/contacts";
 import { debug } from "../lib/debug";
 
@@ -23,6 +23,8 @@ const BOOKMARK_KIND = 10003;
 /** The lists older builds kept for the whole computer; their entries become the first account's changes, and they are then removed. */
 const LEGACY_IDS_KEY = "wrystr_bookmarks";
 const LEGACY_ADDRS_KEY = "wrystr_bookmarks_articles";
+/** The accounts that loaded their bookmarks read-only while the old lists were still here: see `readOnlySkips`. */
+const SKIPS_KEY = "wrystr_bookmarks_skipped_read_only";
 const baseKey = (pubkey: string) => `wrystr_bookmark_list_${pubkey}`;
 const changesKey = (pubkey: string) => `wrystr_bookmark_changes_${pubkey}`;
 
@@ -55,14 +57,15 @@ function legacyList(key: string): string[] {
  * and `savedAsReadOnly`.
  */
 function adoptLegacyBookmarks(pubkey: string): void {
-  if (savedAsReadOnly(pubkey)) return; // left for an account that can publish them
   let present = false;
   try { present = localStorage.getItem(LEGACY_IDS_KEY) !== null || localStorage.getItem(LEGACY_ADDRS_KEY) !== null; } catch { return; }
   if (!present) return;
-  const taken = loadBase(pubkey) !== null || hasChanges(loadChanges(pubkey))
-    || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey, savedAsReadOnly);
+  if (savedAsReadOnly(pubkey)) { recordReadOnlySkip(SKIPS_KEY, pubkey); return; } // left for an account that can publish them
+  const skipped = readOnlySkips(SKIPS_KEY);
+  const taken = (loadBase(pubkey) !== null && !skipped.has(pubkey)) || hasChanges(loadChanges(pubkey))
+    || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey, (pk) => savedAsReadOnly(pk) || skipped.has(pk));
   if (!taken) {
-    let changes = noChanges();
+    let changes = loadChanges(pubkey);
     for (const id of legacyList(LEGACY_IDS_KEY)) changes = recordChange(changes, "e", { add: id });
     for (const addr of legacyList(LEGACY_ADDRS_KEY)) changes = recordChange(changes, "a", { add: addr });
     if (hasChanges(changes) && !saveChanges(pubkey, changes)) return; // kept for the next start
@@ -70,6 +73,7 @@ function adoptLegacyBookmarks(pubkey: string): void {
   try {
     localStorage.removeItem(LEGACY_IDS_KEY);
     localStorage.removeItem(LEGACY_ADDRS_KEY);
+    localStorage.removeItem(SKIPS_KEY);
   } catch { /* read again next time, and found taken */ }
 }
 

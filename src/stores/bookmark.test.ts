@@ -101,6 +101,17 @@ describe("fetchBookmarks: how the load ended", () => {
     expect(localStorage.getItem("wrystr_bookmarks")).not.toBeNull();
   });
 
+  it("gives the old bookmarks to an account that was read-only first and signs in with its key later", async () => {
+    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "me", loginType: "pubkey" }]));
+    await state().fetchBookmarks("me");
+    expect(state().bookmarkedIds).toEqual([]);
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "me", loginType: "nsec" }]));
+    await state().fetchBookmarks("me");
+    expect(state().bookmarkedIds).toEqual(["old-note"]);
+    expect(localStorage.getItem("wrystr_bookmarks")).toBeNull();
+  });
+
   it("does not give bookmarks an earlier build already handed over to the next account, and lets go of them", async () => {
     localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
     localStorage.setItem("wrystr_bookmark_changes_first", "{}");
