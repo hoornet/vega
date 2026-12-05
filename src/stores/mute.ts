@@ -3,7 +3,7 @@ import { fetchReplaceableList, publishReplaceableList, type ListResult } from ".
 import { useToastStore } from "./toast";
 import { forThisAccount } from "../lib/toastActions";
 import { currentAccount, stillAccount } from "../lib/currentAccount";
-import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, savedAsReadOnly, readOnlySkips, recordReadOnlySkip, type ListChanges, type ListSnapshot } from "../lib/lists";
+import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, savedAsReadOnly, notTakenBy, recordNotTaken, type ListChanges, type ListSnapshot } from "../lib/lists";
 import { parseStoredContactList } from "../lib/contacts";
 import { debug } from "../lib/debug";
 
@@ -22,8 +22,8 @@ const MUTE_KIND = 10000;
 const KEYWORDS_KEY = "wrystr_muted_keywords";
 /** The one list older builds kept for the whole computer; its entries become the first account's changes, and it is then removed. */
 const LEGACY_KEY = "wrystr_mutes";
-/** The accounts that loaded their mute list read-only while the old list was still here: see `readOnlySkips`. */
-const SKIPS_KEY = "wrystr_mutes_skipped_read_only";
+/** The accounts that loaded their mute list while the old list was here without taking it: see `notTakenBy`. */
+const SKIPS_KEY = "wrystr_mutes_not_taken_by";
 const baseKey = (pubkey: string) => `wrystr_mute_list_${pubkey}`;
 const changesKey = (pubkey: string) => `wrystr_mute_changes_${pubkey}`;
 
@@ -50,16 +50,18 @@ function adoptLegacyMutes(pubkey: string): void {
   let raw: string | null = null;
   try { raw = localStorage.getItem(LEGACY_KEY); } catch { return; }
   if (raw === null) return;
-  if (savedAsReadOnly(pubkey)) { recordReadOnlySkip(SKIPS_KEY, pubkey); return; } // left for an account that can publish them
+  if (savedAsReadOnly(pubkey)) { recordNotTaken(SKIPS_KEY, pubkey); return; } // left for an account that can publish them
   let legacy: string[] = [];
   try {
     const parsed: unknown = JSON.parse(raw);
     legacy = Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === "string") : [];
   } catch { /* nothing to adopt */ }
-  const skipped = readOnlySkips(SKIPS_KEY);
+  const skipped = notTakenBy(SKIPS_KEY);
   const taken = (loadBase(pubkey) !== null && !skipped.has(pubkey)) || hasChanges(loadChanges(pubkey))
     || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey, (pk) => savedAsReadOnly(pk) || skipped.has(pk));
   if (!taken && legacy.length > 0) {
+    // Recorded first: if the handover cannot be saved, the relays' copy this load keeps must not read as "taken".
+    if (!recordNotTaken(SKIPS_KEY, pubkey)) return; // storage full: nothing is handed over or removed
     let changes = loadChanges(pubkey);
     for (const pk of legacy) changes = recordChange(changes, "p", { add: pk });
     if (!saveChanges(pubkey, changes)) return; // kept for the next start

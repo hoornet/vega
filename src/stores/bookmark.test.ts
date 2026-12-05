@@ -112,6 +112,24 @@ describe("fetchBookmarks: how the load ended", () => {
     expect(localStorage.getItem("wrystr_bookmarks")).toBeNull();
   });
 
+  it("hands the old bookmarks over at the next load when they could not be saved", async () => {
+    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.startsWith("wrystr_bookmark_changes_")) throw new DOMException("full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    });
+    try {
+      await state().fetchBookmarks("me");
+    } finally {
+      full.mockRestore();
+    }
+    expect(localStorage.getItem("wrystr_bookmarks")).not.toBeNull();
+    await state().fetchBookmarks("me");
+    expect(state().bookmarkedIds).toEqual(["old-note"]);
+    expect(localStorage.getItem("wrystr_bookmarks")).toBeNull();
+  });
+
   it("does not give bookmarks an earlier build already handed over to the next account, and lets go of them", async () => {
     localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
     localStorage.setItem("wrystr_bookmark_changes_first", "{}");

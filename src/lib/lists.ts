@@ -84,7 +84,7 @@ export function listHeldByAnotherAccount(
     for (const prefix of prefixes) {
       if (!key.startsWith(prefix) || key.length <= prefix.length) continue;
       const owner = key.slice(prefix.length);
-      // An account that skipped the old list while read-only keeps the relays' copy of its own, but never took it.
+      // An account that has not taken the old list (read-only, or its handover not saved) keeps the relays' copy of its own.
       if (owner !== pubkey && !readOnly(owner)) return true;
     }
   }
@@ -110,12 +110,13 @@ export function savedAsReadOnly(pubkey: string): boolean {
 }
 
 /**
- * The accounts that loaded a list while read-only and so skipped the old
- * computer-wide one, under `key`. The relays' copy such an account keeps does
- * not mean it took the old list, even once the same account signs in with its
- * key: being read-only is not a property of the account for good.
+ * The accounts that loaded a list while the old computer-wide one was here and
+ * did not take it: read-only ones, and any whose handover could not be saved.
+ * The relays' copy such an account keeps does not mean it took the old list,
+ * not even once the same account signs in with its key: being read-only is
+ * not a property of the account for good, and a failed save is retried.
  */
-export function readOnlySkips(key: string): Set<string> {
+export function notTakenBy(key: string): Set<string> {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
     return new Set(Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === "string") : []);
@@ -124,11 +125,12 @@ export function readOnlySkips(key: string): Set<string> {
   }
 }
 
-export function recordReadOnlySkip(key: string, pubkey: string): void {
-  const skips = readOnlySkips(key);
-  if (skips.has(pubkey)) return;
-  skips.add(pubkey);
-  try { localStorage.setItem(key, JSON.stringify([...skips])); } catch { /* storage full: the old list waits all the same */ }
+/** Records that `pubkey` has not taken the old list; false when that could not be saved. */
+export function recordNotTaken(key: string, pubkey: string): boolean {
+  const accounts = notTakenBy(key);
+  if (accounts.has(pubkey)) return true;
+  accounts.add(pubkey);
+  try { localStorage.setItem(key, JSON.stringify([...accounts])); return true; } catch { return false; }
 }
 
 /** Every key in localStorage; none when it cannot be read. */

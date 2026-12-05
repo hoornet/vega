@@ -128,7 +128,7 @@ describe("reading the mute list", () => {
     await published();
     expect(lastPublished()).toEqual([10000, [["p", "old"]], ""]);
     expect(localStorage.getItem("wrystr_mutes")).toBeNull();
-    expect(localStorage.getItem("wrystr_mutes_skipped_read_only")).toBeNull();
+    expect(localStorage.getItem("wrystr_mutes_not_taken_by")).toBeNull();
   });
 
   it("counts the relays' copy this account saved as having taken the old list", async () => {
@@ -153,6 +153,11 @@ describe("reading the mute list", () => {
       full.mockRestore();
     }
     expect(localStorage.getItem("wrystr_mutes")).not.toBeNull();
+    // From review (Codex): the load still kept the relays' copy, which must not read as "taken" next time.
+    expect(localStorage.getItem("wrystr_mute_list_me")).not.toBeNull();
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["old"]);
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
   });
 
   it("does not give the account that took it the old list again", async () => {
