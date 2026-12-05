@@ -105,6 +105,25 @@ function dedupFollowers(events: NDKEvent[]): NDKEvent[] {
   return result;
 }
 
+/**
+ * New followers this session, per account, held while another account is in
+ * front. Followers have no read state of their own (see CLAUDE.md), so the set
+ * is all there is; it is kept for the account's return, not thrown away.
+ */
+const newFollowersHeld = new Map<string, Set<string>>();
+
+/**
+ * What the store holds once it belongs to `pubkey`: none of the last account's
+ * rows, counts or new followers. Only the list used to be cleared, and the
+ * Notifications badge of an account that had nothing in the database yet
+ * showed the last account's new followers and unread count.
+ */
+function becoming(state: NotificationsState, pubkey: string): Partial<NotificationsState> {
+  if (state.currentPubkey) newFollowersHeld.set(state.currentPubkey, state.newFollowerPubkeys);
+  const followers = newFollowersHeld.get(pubkey) ?? new Set<string>();
+  return { notifications: [], currentPubkey: pubkey, unreadCount: 0, fetchOutcome: "pending", newFollowerPubkeys: followers, newFollowersCount: followers.size };
+}
+
 export const useNotificationsStore = create<NotificationsState>((set, get) => ({
   notifications: [],
   unreadCount: 0,
@@ -118,10 +137,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
   newFollowerPubkeys: new Set<string>(),
 
   loadFromDb: async (pubkey: string) => {
-    const isNewAccount = pubkey !== get().currentPubkey;
-    if (isNewAccount) {
-      set({ notifications: [], currentPubkey: pubkey });
-    }
+    if (pubkey !== get().currentPubkey) set(becoming(get(), pubkey));
 
     const rows = await dbLoadNotifications(pubkey, MAX_NOTIFICATIONS);
     if (rows.length === 0) {
@@ -154,10 +170,7 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
 
   fetchNotifications: async (pubkey: string, followersFrom?: number) => {
     const state = get();
-    const isNewAccount = pubkey !== state.currentPubkey;
-    if (isNewAccount) {
-      set({ notifications: [], currentPubkey: pubkey });
-    }
+    if (pubkey !== state.currentPubkey) set(becoming(state, pubkey));
     set({ loading: true });
     const mark = fetchMark();
     try {
