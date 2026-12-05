@@ -20,6 +20,11 @@ on:
         description: 'Version to submit, without the leading v (e.g. 0.14.3)'
         required: true
         type: string
+      dry_run:
+        description: 'Only download and check wingetcreate and build the manifest; submit nothing (the job gets no token)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,13 +37,15 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.conclusion == 'success'
     env:
-      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+      # A dry run gets no token at all: it submits nothing, so it needs none.
+      WINGET_TOKEN: ${{ inputs.dry_run != true && secrets.WINGET_TOKEN || '' }}
+      DRY_RUN: ${{ inputs.dry_run == true }}
       # workflow_run: head_branch is the tag that triggered Release (e.g. v0.14.3).
       # Passed through env rather than interpolated into the script body.
       RAW_VERSION: ${{ inputs.version || github.event.workflow_run.head_branch }}
     steps:
       - name: Submit version update to winget-pkgs
-        if: env.WINGET_TOKEN != ''
+        if: env.WINGET_TOKEN != '' || env.DRY_RUN == 'true'
         shell: pwsh
         run: |
           $version = $env:RAW_VERSION.TrimStart('v')
@@ -51,11 +58,28 @@ jobs:
           # that short link is dead and 302s to bing.com, so Invoke-WebRequest happily
           # saved an HTML page as wingetcreate.exe and Windows reported the resulting
           # binary as "corrupted and unreadable". Broke the v0.14.3 run.
-          Invoke-WebRequest -Uri https://github.com/microsoft/winget-create/releases/latest/download/wingetcreate.exe -OutFile wingetcreate.exe
-          # Fail loudly with the real reason if that ever stops being an executable.
-          $magic = Get-Content .\wingetcreate.exe -AsByteStream -TotalCount 2
-          if ($magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) {
-            throw "Downloaded wingetcreate.exe is not a PE executable (no MZ header) — the download URL is probably broken."
+          #
+          # One fixed version, checked against its SHA-256 before it runs: it runs with
+          # WINGET_TOKEN, a classic token that can push to every public repository of
+          # the account, this one included, and a pushed tag starts a signed release.
+          # Until December 2026 this was releases/latest with only an MZ check. To move
+          # it, change both lines below to a release at least a week old, with the
+          # digest GitHub shows for its wingetcreate.exe asset.
+          $wingetcreateVersion = 'v1.28.1.0'
+          $wingetcreateSha256 = '63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413'
+          Invoke-WebRequest -Uri "https://github.com/microsoft/winget-create/releases/download/$wingetcreateVersion/wingetcreate.exe" -OutFile wingetcreate.exe
+          $actual = (Get-FileHash .\wingetcreate.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $wingetcreateSha256) {
+            Remove-Item .\wingetcreate.exe
+            throw "wingetcreate.exe $wingetcreateVersion has SHA-256 $actual, not the pinned $wingetcreateSha256. Not running it."
+          }
+
+          if ($env:DRY_RUN -eq 'true') {
+            # Without --submit, wingetcreate writes the manifests and opens no pull request.
+            .\wingetcreate.exe update Hoornet.Vega --version $version --urls $url --out dry-run
+            if ($LASTEXITCODE -ne 0) { throw "wingetcreate update failed with exit code $LASTEXITCODE." }
+            Get-ChildItem -Recurse -File dry-run | ForEach-Object { Write-Host "--- $($_.FullName)"; Get-Content $_.FullName }
+            return
           }
 
           .\wingetcreate.exe update Hoornet.Vega --version $version --urls $url --submit --token $env:WINGET_TOKEN
