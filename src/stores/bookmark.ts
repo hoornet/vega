@@ -4,7 +4,7 @@ import { type LoadOutcome } from "../lib/listLoad";
 import { useToastStore } from "./toast";
 import { forThisAccount } from "../lib/toastActions";
 import { currentAccount, stillAccount } from "../lib/currentAccount";
-import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, type ListChanges, type ListSnapshot } from "../lib/lists";
+import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, savedAsReadOnly, type ListChanges, type ListSnapshot } from "../lib/lists";
 import { parseStoredContactList } from "../lib/contacts";
 import { debug } from "../lib/debug";
 
@@ -51,14 +51,16 @@ function legacyList(key: string): string[] {
 /**
  * The bookmarks an older build kept for the whole computer, taken as this
  * account's changes if no account here has taken them yet, then let go of.
- * Only the first account gets them: see `listHeldByAnotherAccount`.
+ * Only the first account that can sign gets them: see `listHeldByAnotherAccount`
+ * and `savedAsReadOnly`.
  */
 function adoptLegacyBookmarks(pubkey: string): void {
+  if (savedAsReadOnly(pubkey)) return; // left for an account that can publish them
   let present = false;
   try { present = localStorage.getItem(LEGACY_IDS_KEY) !== null || localStorage.getItem(LEGACY_ADDRS_KEY) !== null; } catch { return; }
   if (!present) return;
   const taken = loadBase(pubkey) !== null || hasChanges(loadChanges(pubkey))
-    || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey);
+    || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey, savedAsReadOnly);
   if (!taken) {
     let changes = noChanges();
     for (const id of legacyList(LEGACY_IDS_KEY)) changes = recordChange(changes, "e", { add: id });

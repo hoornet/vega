@@ -60,4 +60,7 @@ describe("listHeldByAnotherAccount", () => {
     expect(listHeldByAnotherAccount(["wrystr_bookmark_list_first", "wrystr_mutes", "wrystr_mute_list_"], prefixes, "me")).toBe(false);
     expect(listHeldByAnotherAccount([], prefixes, "me")).toBe(false);
   });
+  it("does not count an account that cannot sign", () => {
+    expect(listHeldByAnotherAccount(["wrystr_mute_list_viewer"], prefixes, "me", (pk) => pk === "viewer")).toBe(false);
+  });
 });

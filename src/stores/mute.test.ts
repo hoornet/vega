@@ -97,6 +97,47 @@ describe("reading the mute list", () => {
     expect(localStorage.getItem("wrystr_mutes")).toBeNull();
   });
 
+  it("leaves the old list to an account that can sign: a read-only one neither takes it nor counts as holding it", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "viewer", loginType: "pubkey" }, { pubkey: "me", loginType: "nsec" }]));
+    setCurrentAccount("viewer");
+    relaysHold([["p", "theirs"]]);
+    await useMuteStore.getState().fetchMuteList("viewer");
+    expect(muted()).toEqual(["theirs"]);
+    expect(localStorage.getItem("wrystr_mutes")).not.toBeNull();
+    // The viewer now keeps the relays' copy of its own list; that does not make the old list taken.
+    expect(localStorage.getItem("wrystr_mute_list_viewer")).not.toBeNull();
+    setCurrentAccount("me");
+    relaysHoldNone();
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["old"]);
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+  });
+
+  it("counts the relays' copy this account saved as having taken the old list", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    localStorage.setItem("wrystr_mute_list_me", JSON.stringify({ tags: [["p", "a"]], content: "", createdAt: 100 }));
+    relaysHold([["p", "a"]]);
+    await useMuteStore.getState().fetchMuteList("me");
+    expect(muted()).toEqual(["a"]);
+    expect(localStorage.getItem("wrystr_mutes")).toBeNull();
+  });
+
+  it("keeps the old list for the next start when the changes cannot be saved", async () => {
+    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.startsWith("wrystr_mute_changes_")) throw new DOMException("full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    });
+    try {
+      await useMuteStore.getState().fetchMuteList("me");
+    } finally {
+      full.mockRestore();
+    }
+    expect(localStorage.getItem("wrystr_mutes")).not.toBeNull();
+  });
+
   it("does not give the account that took it the old list again", async () => {
     localStorage.setItem("wrystr_mutes", JSON.stringify(["old", "kept"]));
     // It took them under an earlier build and has unmuted "old" since; not published yet.

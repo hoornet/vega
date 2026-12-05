@@ -3,7 +3,7 @@ import { fetchReplaceableList, publishReplaceableList, type ListResult } from ".
 import { useToastStore } from "./toast";
 import { forThisAccount } from "../lib/toastActions";
 import { currentAccount, stillAccount } from "../lib/currentAccount";
-import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, type ListChanges, type ListSnapshot } from "../lib/lists";
+import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, savedAsReadOnly, type ListChanges, type ListSnapshot } from "../lib/lists";
 import { parseStoredContactList } from "../lib/contacts";
 import { debug } from "../lib/debug";
 
@@ -41,9 +41,11 @@ function saveChanges(pubkey: string, changes: ListChanges): boolean {
 /**
  * The mutes an older build kept for the whole computer, taken as this
  * account's changes if no account here has taken them yet, then let go of.
- * Only the first account gets them: see `listHeldByAnotherAccount`.
+ * Only the first account that can sign gets them: see `listHeldByAnotherAccount`
+ * and `savedAsReadOnly`.
  */
 function adoptLegacyMutes(pubkey: string): void {
+  if (savedAsReadOnly(pubkey)) return; // left for an account that can publish them
   let raw: string | null = null;
   try { raw = localStorage.getItem(LEGACY_KEY); } catch { return; }
   if (raw === null) return;
@@ -53,7 +55,7 @@ function adoptLegacyMutes(pubkey: string): void {
     legacy = Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === "string") : [];
   } catch { /* nothing to adopt */ }
   const taken = loadBase(pubkey) !== null || hasChanges(loadChanges(pubkey))
-    || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey);
+    || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey, savedAsReadOnly);
   if (!taken && legacy.length > 0) {
     let changes = noChanges();
     for (const pk of legacy) changes = recordChange(changes, "p", { add: pk });

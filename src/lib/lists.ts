@@ -68,7 +68,7 @@ export function withListChanges(base: string[][], changes: ListChanges): string[
 }
 
 /**
- * Whether another account on this computer already keeps this list here
+ * Whether another account on this computer that can sign already keeps this list here
  * (its relays' copy or its own changes), under keys `<prefix><pubkey>`.
  * Builds before v0.16.2 kept one mute list and one bookmark list for the
  * whole computer. That list belongs to the first account that takes it over;
@@ -77,13 +77,36 @@ export function withListChanges(base: string[][], changes: ListChanges): string[
  * it under its own key, which put one person's mutes and bookmarks on all
  * their accounts for anyone to compare.
  */
-export function listHeldByAnotherAccount(storedKeys: Iterable<string>, prefixes: string[], pubkey: string): boolean {
+export function listHeldByAnotherAccount(
+  storedKeys: Iterable<string>, prefixes: string[], pubkey: string, readOnly: (pubkey: string) => boolean = () => false,
+): boolean {
   for (const key of storedKeys) {
     for (const prefix of prefixes) {
-      if (key.startsWith(prefix) && key.length > prefix.length && key.slice(prefix.length) !== pubkey) return true;
+      if (!key.startsWith(prefix) || key.length <= prefix.length) continue;
+      const owner = key.slice(prefix.length);
+      // A read-only account keeps the relays' copy of its own list, but never took the old one.
+      if (owner !== pubkey && !readOnly(owner)) return true;
     }
   }
   return false;
+}
+
+/**
+ * Whether `pubkey` is saved on this computer as a read-only account (signed in
+ * with a public key). Such an account cannot publish, so it must not take over
+ * the old computer-wide lists: they would be deleted once taken, and the
+ * account they belong to would never get them. Read from the saved accounts
+ * (`wrystr_accounts`), which the stores here cannot ask the user store for.
+ */
+export function savedAsReadOnly(pubkey: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem("wrystr_accounts") ?? "[]");
+    if (!Array.isArray(parsed)) return false;
+    return parsed.some((a) => typeof a === "object" && a !== null
+      && (a as { pubkey?: unknown }).pubkey === pubkey && (a as { loginType?: unknown }).loginType === "pubkey");
+  } catch {
+    return false;
+  }
 }
 
 /** Every key in localStorage; none when it cannot be read. */

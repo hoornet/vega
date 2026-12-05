@@ -92,6 +92,15 @@ describe("fetchBookmarks: how the load ended", () => {
     expect(state().bookmarkedArticleAddrs).toEqual([]);
   });
 
+  it("leaves the old bookmarks to an account that can sign", async () => {
+    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
+    localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "viewer", loginType: "pubkey" }]));
+    setCurrentAccount("viewer");
+    await state().fetchBookmarks("viewer");
+    expect(state().bookmarkedIds).toEqual([]);
+    expect(localStorage.getItem("wrystr_bookmarks")).not.toBeNull();
+  });
+
   it("does not give bookmarks an earlier build already handed over to the next account, and lets go of them", async () => {
     localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
     localStorage.setItem("wrystr_bookmark_changes_first", "{}");
