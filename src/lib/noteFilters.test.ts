@@ -1,12 +1,15 @@
 import { describe, it, expect } from "vitest";
-import { looksLikePayload } from "./noteFilters";
+import { looksLikePayload as filter } from "./noteFilters";
+
+/** As Global and Trending ask: notes from people the user did not choose. */
+const looksLikePayload = (content: string) => filter(content, { strangers: true });
 
 /** Base64 of `n` bytes from a fixed seed: the shape of an encrypted or binary payload. */
 function base64(n: number, seed = 7): string {
   let x = seed;
   const bytes = Array.from({ length: n }, () => {
     x = (x * 1103515245 + 12345) & 0x7fffffff;
-    return x & 0xff;
+    return (x >>> 16) & 0xff; // the high bits: the low ones of this generator barely change
   });
   return btoa(String.fromCharCode(...bytes));
 }
@@ -50,9 +53,25 @@ describe("looksLikePayload: what the feed hides", () => {
     expect(looksLikePayload("nostr:npub1z4tqm54fnaprwjr4le73sj5cacfpe6zuylawrr9hcfgupruhs0asnzt3pm")).toBe(false);
   });
 
-  it("shows a Cashu token, which is posted for people to redeem", () => {
-    expect(looksLikePayload(`cashuA${base64(300).replace(/=+$/, "")}`)).toBe(false);
-    expect(looksLikePayload(`cashuB${base64(300).replace(/=+$/, "")}`)).toBe(false);
+  it("shows Cashu, which is posted for people: a token to redeem, a payment request to pay", () => {
+    const body = base64(300).replace(/=+$/, "");
+    expect(looksLikePayload(`cashuA${body}`)).toBe(false);
+    expect(looksLikePayload(`cashuB${body}`)).toBe(false);
+    expect(looksLikePayload(`creqA${body}`)).toBe(false);
+    expect(looksLikePayload(`CASHUB${body}`)).toBe(false);
+  });
+
+  // From review: on Following a hidden note disappears, and someone followed may post a key on purpose.
+  it("applies the wider rules only to notes from strangers", () => {
+    const blob = base64(330, 9);
+    const ps2 = `ps2:${base64(16, 1)}:${base64(290, 2)}:${base64(32, 3)}`;
+    expect(filter(blob)).toBe(false);
+    expect(filter(ps2)).toBe(false);
+    expect(filter(blob, { strangers: true })).toBe(true);
+    expect(filter(ps2, { strangers: true })).toBe(true);
+    // The narrow rules hold everywhere.
+    expect(filter('{"kind":1}')).toBe(true);
+    expect(filter(base64(450))).toBe(true);
   });
 
   it("decides quickly on long hostile input", () => {

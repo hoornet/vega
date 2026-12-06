@@ -2,14 +2,19 @@
  * Content that is not a note for a person to read: a relay's, a bot's or an
  * app's payload posted as kind 1. The feed hides these; so does anything that
  * picks people from the feed's notes.
+ *
+ * `strangers`: the notes are from people the user did not choose (Global,
+ * Trending), so the wider rules for blobs and apps' encrypted messages apply
+ * too. On Following a hidden note simply disappears, and someone followed may
+ * post a key or a token on purpose, so only the narrow rules apply there.
  */
-export function looksLikePayload(content: string): boolean {
+export function looksLikePayload(content: string, { strangers = false }: { strangers?: boolean } = {}): boolean {
   const c = content.trim();
   if (!c || c.startsWith("{") || c.startsWith("[")) return true;
   // A base64 blob, or a relay protocol message.
   if (c.length > 500 && /^[A-Za-z0-9+/=]{50,}$/.test(c.slice(0, 100))) return true;
   if (c.startsWith("nlogpost:") || c.startsWith("T1772")) return true;
-  if (isBlob(c) || isSealedMessage(c)) return true;
+  if (strangers && (isBlob(c) || isSealedMessage(c))) return true;
   return false;
 }
 
@@ -27,10 +32,11 @@ const NIP04 = /^[A-Za-z0-9+/]{16,}={0,2}\?iv=[A-Za-z0-9+/]{16,}={0,2}$/;
  * filled a third of the Global feed on large relays with 400 to 500 character
  * blobs, under the old 500-character floor. Bech32 (npub1…, naddr1…, a
  * Lightning invoice) is all lower case, a URL has dots, so neither is caught.
- * A Cashu token is base64 too, and is posted for people to redeem.
+ * Cashu is base64 too and is meant for people: a token (`cashuA…`, `cashuB…`)
+ * to redeem, a payment request (`creqA…`) to pay, in either case.
  */
 function isBlob(c: string): boolean {
-  if (c.length < 200 || !BLOB.test(c) || /^cashu[AB]/.test(c)) return false;
+  if (c.length < 200 || !BLOB.test(c) || /^(cashu[ab]|creqa)/i.test(c)) return false;
   return /[A-Z]/.test(c) && /[a-z]/.test(c) && /[0-9]/.test(c);
 }
 
