@@ -243,13 +243,22 @@ fn is_loopback(url: &Url) -> bool {
         || host.parse::<std::net::IpAddr>().map(|ip| ip.is_loopback()).unwrap_or(false)
 }
 
-/// Installs ring as rustls's crypto provider, unless one is installed already. reqwest is built
-/// with `rustls-no-provider` here (through the updater), and building a client without a provider
-/// panics; the updater installs this same provider, but only when it checks for an update.
-fn ensure_tls_provider() {
+/// Installs aws-lc-rs as rustls's crypto provider for the whole process, unless one is installed
+/// already. `run()` calls it first thing, and every assistant client again (tests never pass
+/// through `run()`).
+///
+/// It has to be first. reqwest 0.13 is built with `rustls-no-provider` here (through the updater),
+/// so building a client with no provider panics; the updater then installs *ring*'s when it checks
+/// for an update, and plugin-http's reqwest 0.12 uses ring's when none is set. ring has no
+/// post-quantum key exchange, so whatever those connections carry could be recorded now and
+/// decrypted once a quantum computer can break X25519. aws-lc-rs offers the hybrid
+/// `X25519MLKEM768` first (rustls's `prefer-post-quantum`) and falls back to classical groups for
+/// a server that does not know it. Installed before either of them looks, it is the one all three
+/// clients use: the updater, the assistant and plugin-http (December 2026).
+pub fn ensure_tls_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         // Fails only when another thread installed one in between, which is just as good.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     }
 }
 
@@ -633,6 +642,40 @@ pub fn model_names(body: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The provider every TLS client in the process uses offers the hybrid post-quantum group
+    /// first, and still has classical groups for servers that do not know it.
+    #[test]
+    fn tls_provider_prefers_post_quantum() {
+        ensure_tls_provider();
+        let provider = rustls::crypto::CryptoProvider::get_default().expect("a provider");
+        let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            groups.first(),
+            Some(&rustls::NamedGroup::X25519MLKEM768),
+            "{groups:?}"
+        );
+        assert!(groups.contains(&rustls::NamedGroup::X25519), "{groups:?}");
+    }
+
+    /// A real handshake through the assistant's client agrees on the post-quantum group: Cloudflare
+    /// reports the key exchange it negotiated. Needs the network, so it runs only when asked:
+    /// `cargo test --lib -- --ignored post_quantum_handshake`.
+    #[tokio::test]
+    #[ignore]
+    async fn post_quantum_handshake() {
+        let body = client_builder()
+            .build()
+            .expect("a client")
+            .get("https://cloudflare.com/cdn-cgi/trace")
+            .send()
+            .await
+            .expect("an answer")
+            .text()
+            .await
+            .expect("a body");
+        assert!(body.lines().any(|l| l == "kex=X25519MLKEM768"), "{body}");
+    }
 
     #[test]
     fn a_base_url_is_kept_plain() {
