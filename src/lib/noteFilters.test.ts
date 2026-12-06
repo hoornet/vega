@@ -72,6 +72,15 @@ describe("looksLikePayload: what the feed hides", () => {
     expect(looksLikePayload(`CASHUB${body}`)).toBe(false);
   });
 
+  // From the notes check: a token over 500 characters fell to the old blob rule, on every tab.
+  it("shows a long Cashu token on every tab", () => {
+    const long = `cashuA${"QUJD".repeat(200)}`; // 806 characters, the first 100 pure base64
+    expect(long.length).toBeGreaterThan(500);
+    expect(filter(long)).toBe(false);
+    expect(filter(long, { strangers: true })).toBe(false);
+    expect(filter(`creqA${"QUJD".repeat(200)}`)).toBe(false);
+  });
+
   // From review: on Following a hidden note disappears, and someone followed may post a key on purpose.
   it("applies the wider rules only to notes from strangers", () => {
     const blob = base64(330, 9);
