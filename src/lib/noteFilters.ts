@@ -10,12 +10,32 @@
  */
 export function looksLikePayload(content: string, { strangers = false }: { strangers?: boolean } = {}): boolean {
   const c = content.trim();
-  if (!c || c.startsWith("{") || c.startsWith("[")) return true;
+  if (!c || c.startsWith("{")) return true;
+  if (c.startsWith("[") && (isJson(c) || BOT_MESSAGE.test(c))) return true;
   // A base64 blob, or a relay protocol message.
   if (c.length > 500 && /^[A-Za-z0-9+/=]{50,}$/.test(c.slice(0, 100))) return true;
   if (c.startsWith("nlogpost:") || c.startsWith("T1772")) return true;
   if (strangers && (isBlob(c) || isSealedMessage(c))) return true;
   return false;
+}
+
+/**
+ * A bracketed label followed at once by a JSON object, on the first line: a
+ * bot's protocol message (`[dm:[#…]|[#…]] {"route":…}`, December 2026). A note
+ * that only starts with a label (`[PIANO] …`, `[ owner/repo ] …`) is a note:
+ * until December 2026 every note starting with `[` was hidden as JSON.
+ */
+const BOT_MESSAGE = /^\[[^\n]{0,300}\]\s*\{"/;
+
+/** Whether the text is JSON. Very long text starting with `[` is taken as data without parsing it. */
+function isJson(c: string): boolean {
+  if (c.length > 200_000) return true;
+  try {
+    JSON.parse(c);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** A base64 (or base64url) character run, with its padding. */
