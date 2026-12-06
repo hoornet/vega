@@ -444,14 +444,20 @@ describe("Feed: whether a note just posted needs saying", () => {
     expect(needsSaying(mine("hello nostr"))).toBe(false);
   });
 
-  // The feed drops anything that starts with "[" or "{". "[Thread] why relays
-  // matter" was posted, the box emptied, and nothing appeared.
+  // The feed drops what looks like data: anything that starts with "{", and a "[" that is JSON.
   it("does when the tab's own filters would hide the note", async () => {
     await shown("following");
-    expect(needsSaying(mine("[Thread] why relays matter"))).toBe(true);
+    expect(needsSaying(mine('["not", "a", "note"]'))).toBe(true);
     cleanup();
     await shown("global");
     expect(needsSaying(mine("{not json, just a brace"))).toBe(true);
+  });
+
+  // Until December 2026 the feed dropped everything that starts with "[": "[Thread] why relays
+  // matter" was posted, the box emptied, and nothing appeared. It is shown now.
+  it("does not for a note that starts with a bracketed label", async () => {
+    await shown("following");
+    expect(needsSaying(mine("[Thread] why relays matter"))).toBe(false);
   });
 
   it("does when the note is by someone the tab mutes", async () => {
