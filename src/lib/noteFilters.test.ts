@@ -15,6 +15,7 @@ describe("looksLikePayload: what the feed hides", () => {
   it("keeps hiding what it hid before", () => {
     expect(looksLikePayload('{"kind":1}')).toBe(true);
     expect(looksLikePayload("[1,2,3]")).toBe(true);
+    expect(looksLikePayload('[["e","abc"],{"kind":1}]')).toBe(true);
     expect(looksLikePayload(base64(450))).toBe(true); // over 500 characters
     expect(looksLikePayload("nlogpost:abc")).toBe(true);
     expect(looksLikePayload("   ")).toBe(true);
@@ -50,6 +51,16 @@ describe("looksLikePayload: what the feed hides", () => {
     expect(looksLikePayload("nostr:npub1z4tqm54fnaprwjr4le73sj5cacfpe6zuylawrr9hcfgupruhs0asnzt3pm")).toBe(false);
   });
 
+  // Seen December 2026: every note starting with `[` was hidden as JSON, ordinary posts included.
+  it("shows a note that starts with a bracketed label, and hides a bot's message", () => {
+    expect(looksLikePayload("[PIANO] Grateful Even for the Things That Broke Me... | Amor Fati Piano")).toBe(false);
+    expect(looksLikePayload("[ SnowCait/nostter ] Merge pull request #2864 from SnowCait/replace-browser-polyfills")).toBe(false);
+    expect(looksLikePayload("[Security Desk | New Delhi | 2026-12-06 06:36 UTC]\nNot a static report.")).toBe(false);
+    expect(looksLikePayload("[SILENT]")).toBe(false);
+    expect(looksLikePayload('[dm:[#0d09077666f0cef0]|[#29ac4afa02e06978]] {"route":{"id":"1796538072029039-72029"}}')).toBe(true);
+    expect(looksLikePayload('[broadcast:[#29ac4afa02e06978]] {"route":{"id":"1"}}')).toBe(true);
+  });
+
   it("shows a Cashu token, which is posted for people to redeem", () => {
     expect(looksLikePayload(`cashuA${base64(300).replace(/=+$/, "")}`)).toBe(false);
     expect(looksLikePayload(`cashuB${base64(300).replace(/=+$/, "")}`)).toBe(false);
@@ -61,6 +72,8 @@ describe("looksLikePayload: what the feed hides", () => {
       `ps2:${"A".repeat(100_000)}:`,
       `${"Ab1".repeat(40_000)}?iv=`,
       ":" + "Ab1+".repeat(25_000),
+      "[" + "]".repeat(100_000),
+      "[" + "a".repeat(300) + "x".repeat(100_000),
     ];
     const start = performance.now();
     for (const s of inputs) looksLikePayload(s);
