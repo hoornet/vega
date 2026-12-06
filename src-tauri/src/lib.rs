@@ -1167,6 +1167,10 @@ pub fn run() {
     // therefore always find a non-empty destination and skip, stranding user data.
     migrate_legacy_data_dirs();
 
+    // Before anything opens a TLS connection: the updater and plugin-http fall back to ring,
+    // which has no post-quantum key exchange (see `ensure_tls_provider`).
+    assistant::ensure_tls_provider();
+
     let own_args = launch::own_args();
     let hidden = launch::starts_hidden(&own_args);
     let pending = launch::PendingLaunch::default();
