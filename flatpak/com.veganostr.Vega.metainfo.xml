@@ -71,6 +71,11 @@
   </branding>
 
   <releases>
+    <release version="0.17.1" date="2026-12-06">
+      <description>
+        <p>Global and Trending no longer fill with base64 posts and apps' encrypted messages, while Following shows your follows' notes as before. Notes that start with a bracketed label, such as [Thread], are shown again.</p>
+      </description>
+    </release>
     <release version="0.17.0" date="2026-12-05">
       <description>
         <p>Starting Vega again brings the running window forward, and vega --compose opens the compose box. Vega can start in the tray when you log in, and nostr: links from other apps open in it. Clicking a desktop notification opens what it is about. Typing @ suggests people to mention. Messages from strangers wait apart as message requests. An optional assistant drafts with a local or cloud model and never posts. Payments check the invoice amount before the wallet pays, a failed zap says why, a damaged cache is set aside and rebuilt, and an added account no longer publishes the mutes and bookmarks an older version kept for the whole computer.</p>

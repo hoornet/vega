@@ -2,6 +2,17 @@
 
 > Note: entries for v0.12.10 through v0.13.1 live in the [GitHub Releases](https://github.com/hoornet/vega/releases) notes; this file resumes at v0.13.2. The release notes on GitHub are the richer record — this file is the summary.
 
+## v0.17.1 — A cleaner Global and Trending feed (2026-12-06)
+
+### Fixed
+- Global, Trending and the people-to-start-with list hide notes that are one unbroken base64 token of 200+ characters mixing upper case, lower case and digits (most of one account's posts were 400–500 characters, a third of Global on large relays; the old rule wanted 500+) and apps' encrypted messages (`scheme:base64:base64…`, NIP-04's `…?iv=…`). Following keeps the narrow rules (#271). Reported in #257.
+- A note starting with `[` is hidden only when it is JSON or a bracketed label followed by a JSON object; every such note was hidden before, the user's own included (#272).
+- Cashu tokens and payment requests are exempt from every payload rule; a token over 500 characters was hidden on every tab (#273).
+
+### Maintenance
+- DOMPurify 3.5.0 (#267); its advisory did not apply, but source builds printed it.
+- `winget.yml` runs `wingetcreate` v1.28.1.0, checked against its SHA-256, with a dry-run mode (#270).
+
 ## v0.17.0 — Vega from outside the window (2026-12-05)
 
 ### Added
