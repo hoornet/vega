@@ -103,7 +103,10 @@ if [ "$MODE" = "--all" ]; then
 else
   staged_files=$(git diff --cached --name-only --diff-filter=ACM)
 fi
-bad_files=$(printf '%s\n' "$staged_files" | grep -iE "(^|/)\.env($|\.)|\.pem$|\.key$|(^|/)id_rsa|\.p12$|\.pfx$|(^|/)\.claude/|(^|/)\.omc/" || true)
+# .claude/rules/*.md is the one tracked part of .claude/: the topic rules split out of
+# CLAUDE.md, public text like it, whose added lines get the content checks above.
+# Settings, worktrees and memory under .claude/ stay refused.
+bad_files=$(printf '%s\n' "$staged_files" | grep -iE "(^|/)\.env($|\.)|\.pem$|\.key$|(^|/)id_rsa|\.p12$|\.pfx$|(^|/)\.claude/|(^|/)\.omc/" | grep -vE '^\.claude/rules/[A-Za-z0-9_.-]+\.md$' || true)
 [ -n "$bad_files" ] && report "File that should not be committed" "$bad_files"
 
 if [ "$findings" -ne 0 ]; then
