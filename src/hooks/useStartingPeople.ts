@@ -82,7 +82,7 @@ export function useStartingPeople(limit = STARTING_PEOPLE): StartingPeople {
     // row at once.
     const exclude = new Set([...(own ? [own] : []), ...follows, ...muted]);
     const shown = trendingNotes.filter((note) =>
-      !looksLikePayload(note.content) && !contentMatchesMutedKeyword(note.content) && (!wotEnabled || wotSet.size === 0 || wotSet.has(note.pubkey))
+      !looksLikePayload(note.content, { strangers: true }) && !contentMatchesMutedKeyword(note.content) && (!wotEnabled || wotSet.size === 0 || wotSet.has(note.pubkey))
       && matchesScriptFilter(note.tags, note.content.trim(), scriptFilter));
     const candidates = rankStartingPeople(shown, exclude, storedInterests(own)).slice(0, CANDIDATES);
     (async () => {

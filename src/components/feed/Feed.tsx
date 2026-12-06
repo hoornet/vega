@@ -198,7 +198,7 @@ export function Feed() {
     if (mutedPubkeys.includes(event.pubkey)) return false;
     if (contentMatchesMutedKeyword(event.content)) return false;
     if (wotEnabled && wotSet.size > 0 && !wotSet.has(event.pubkey)) return false;
-    if (looksLikePayload(event.content)) return false;
+    if (looksLikePayload(event.content, { strangers: !isFollowing })) return false;
     if (!matchesScriptFilter(event.tags, event.content.trim(), feedLanguageFilter)) return false;
     return true;
   };
