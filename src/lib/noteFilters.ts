@@ -1,7 +1,7 @@
 /**
- * Content that is not a note for a person to read: a relay's or a bot's
- * payload posted as kind 1. The feed hides these; so does anything that picks
- * people from the feed's notes.
+ * Content that is not a note for a person to read: a relay's, a bot's or an
+ * app's payload posted as kind 1. The feed hides these; so does anything that
+ * picks people from the feed's notes.
  */
 export function looksLikePayload(content: string): boolean {
   const c = content.trim();
@@ -9,5 +9,32 @@ export function looksLikePayload(content: string): boolean {
   // A base64 blob, or a relay protocol message.
   if (c.length > 500 && /^[A-Za-z0-9+/=]{50,}$/.test(c.slice(0, 100))) return true;
   if (c.startsWith("nlogpost:") || c.startsWith("T1772")) return true;
+  if (isBlob(c) || isSealedMessage(c)) return true;
   return false;
+}
+
+/** A base64 (or base64url) character run, with its padding. */
+const BASE64 = "[A-Za-z0-9+/_-]";
+const BLOB = new RegExp(`^${BASE64}+={0,2}$`);
+/** `scheme:part:part…`, every part base64 of 16 characters or more: an app's encrypted message. */
+const SEALED = new RegExp(`^[A-Za-z][A-Za-z0-9]{0,15}:(?:${BASE64}{16,}={0,2}:)+${BASE64}{16,}={0,2}$`);
+/** NIP-04's form, `ciphertext?iv=…`, posted where a note belongs. */
+const NIP04 = /^[A-Za-z0-9+/]{16,}={0,2}\?iv=[A-Za-z0-9+/]{16,}={0,2}$/;
+
+/**
+ * One unbroken token of 200 characters or more, mixing upper case, lower case
+ * and digits, is data, whatever its length. Seen December 2026: one account
+ * filled a third of the Global feed on large relays with 400 to 500 character
+ * blobs, under the old 500-character floor. Bech32 (npub1…, naddr1…, a
+ * Lightning invoice) is all lower case, a URL has dots, so neither is caught.
+ * A Cashu token is base64 too, and is posted for people to redeem.
+ */
+function isBlob(c: string): boolean {
+  if (c.length < 200 || !BLOB.test(c) || /^cashu[AB]/.test(c)) return false;
+  return /[A-Z]/.test(c) && /[a-z]/.test(c) && /[0-9]/.test(c);
+}
+
+/** An encrypted message an app posted as a note: `ps2:iv:ciphertext:mac` (December 2026), or NIP-04's form. */
+function isSealedMessage(c: string): boolean {
+  return SEALED.test(c) || NIP04.test(c);
 }
