@@ -11,6 +11,7 @@
 export function looksLikePayload(content: string, { strangers = false }: { strangers?: boolean } = {}): boolean {
   const c = content.trim();
   if (!c || c.startsWith("{")) return true;
+  if (CASHU.test(c)) return false;
   if (c.startsWith("[") && (isJson(c) || BOT_MESSAGE.test(c))) return true;
   // A base64 blob, or a relay protocol message.
   if (c.length > 500 && /^[A-Za-z0-9+/=]{50,}$/.test(c.slice(0, 100))) return true;
@@ -38,6 +39,14 @@ function isJson(c: string): boolean {
   }
 }
 
+/**
+ * Cashu is base64 and is meant for people: a token (`cashuA…`, `cashuB…`) to
+ * redeem, a payment request (`creqA…`) to pay, in either case. No rule hides
+ * it. Until December 2026 a token over 500 characters fell to the old blob
+ * rule, on every tab.
+ */
+const CASHU = /^(cashu[ab]|creqa)/i;
+
 /** A base64 (or base64url) character run, with its padding. */
 const BASE64 = "[A-Za-z0-9+/_-]";
 const BLOB = new RegExp(`^${BASE64}+={0,2}$`);
@@ -52,11 +61,10 @@ const NIP04 = /^[A-Za-z0-9+/]{16,}={0,2}\?iv=[A-Za-z0-9+/]{16,}={0,2}$/;
  * filled a third of the Global feed on large relays with 400 to 500 character
  * blobs, under the old 500-character floor. Bech32 (npub1…, naddr1…, a
  * Lightning invoice) is all lower case, a URL has dots, so neither is caught.
- * Cashu is base64 too and is meant for people: a token (`cashuA…`, `cashuB…`)
- * to redeem, a payment request (`creqA…`) to pay, in either case.
+ * Cashu is let through before this is asked (`CASHU`).
  */
 function isBlob(c: string): boolean {
-  if (c.length < 200 || !BLOB.test(c) || /^(cashu[ab]|creqa)/i.test(c)) return false;
+  if (c.length < 200 || !BLOB.test(c)) return false;
   return /[A-Z]/.test(c) && /[a-z]/.test(c) && /[0-9]/.test(c);
 }
 
