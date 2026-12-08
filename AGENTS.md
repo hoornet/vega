@@ -3,6 +3,8 @@
 This file guides AI coding agents working on this codebase.
 **See `CLAUDE.md` for the authoritative, up-to-date architecture and conventions.**
 
+**Most of its rules live in `.claude/rules/`, one file per topic, and nothing loads them for you.** Before you change, review or describe a file, read the rules that govern it: `node scripts/claude-rules-for.mjs <file>...` lists them (`git diff --name-only main | node scripts/claude-rules-for.mjs -` for a whole branch). `CLAUDE.md` ends with an index of all of them.
+
 ---
 
 ## What is Vega?
