@@ -1,0 +1,87 @@
+---
+paths:
+  - "CHANGELOG.md"
+  - "README.md"
+  - "flatpak/*.metainfo.xml"
+---
+## Current State
+
+**Implemented:**
+- Onboarding: asks for a name and publishes it as the first profile, key generation, nsec backup flow, login with nsec/npub
+- Global + following feed, compose, reply, thread view
+- Reactions (NIP-25) with **grouped emoji pills** (❤️5 🤙3 🔥2), multi-reaction per note, throttled fetch queue
+- Follow/unfollow (NIP-02), contact list publishing
+- Profile view + edit (kind 0) with Notes/Articles tab toggle
+- Long-form article editor (NIP-23) with **markdown toolbar** (bold, italic, heading, link, image, quote, code, list), **keyboard shortcuts** (Ctrl+B/I/K), **multi-draft management**, **cover image file picker**
+- **Article discovery feed** — dedicated "Articles" view in sidebar; Following/Latest tabs, opens on Following and remembers the user's pick
+- **Article reader** — bundled reading face (Literata), a measure that follows the window, standfirst, author card and "More from" the writer at the end, reading time, bookmark, like, zap, repost, comment; see "Long-form reading" below
+- **Article search** — NIP-50 + hashtag search for kind 30023 articles
+- **Article cards** — byline, serif title, two lines of summary, reading time, two tags, Save, a small cover; one component for Articles, profiles, the reading list, search and the Trending feed
+- **NIP-98 HTTP Auth** for image uploads with fallback services (nostr.build, files.sovbit.host, nostrimg.com — see `src/lib/upload.ts` for the current list)
+- Zaps: NWC wallet connect (NIP-47) + NIP-57 via NDKZapper
+- **Advanced search** — query parser with modifiers: `by:author`, `mentions:npub`, `kind:N`, `is:article`, `has:image`, `since:date`, `until:date`, `#hashtag`, `"phrase"`, boolean `OR`; NIP-05 resolution; client-side content filters; search help panel
+- Search: NIP-50 full-text, hashtag (#t filter), people, articles, **npub/nprofile direct navigation**
+- Settings: color themes (7 presets), font size presets, NWC wallet, notifications, data export, identity, mute lists
+- **Relay management** — consolidated Relays view with add/remove individual relays, health checker (NIP-11 info, WebSocket latency, one status word: connected, slow, not answering), expandable cards with all supported NIPs, per-relay Remove with Undo, "Remove N relays not answering…" behind a confirmation, "Share my relay list" (NIP-65)
+- **Relay recommendations** — suggest relays based on follows' NIP-65 relay lists; a "Discover relays" button, one-click "Add"
+- **Relay status badge** — counts the configured relays, with a separate `+N` for extra reach, and reads "N relays, not answering" when the connection monitor says so; its list of relays opens on hover and on keyboard focus
+- **Toast notifications** — transient status messages for relay connection events (lost, reconnecting, back online)
+- **Per-tab "last updated" timestamp** — relative time in feed header, tracked independently per tab (global/following/trending)
+- **Subscription debug panel** — Ctrl+Shift+D toggles hidden panel showing NDK uptime, live sub status, per-relay state, feed timestamps, recent diagnostics log
+- **Data export** — export bookmarks, follows, and relay list as JSON via native save dialog (Tauri plugin-dialog + plugin-fs)
+- **Profile banner polish** — hero-height banner (h-44), click-to-lightbox, avatar overlapping the banner's edge, loading shimmer
+- **Reading list tracking** — read/unread state on bookmarked articles (localStorage-backed), unread dot indicators, sidebar badge, marked read 90% of the way through the text or when all of it fits
+- **Trending hashtags** — #t tag frequency analysis from recent events; clickable tag pills on search idle screen
+- OS keychain integration — nsec persists across restarts via `keyring` crate
+- SQLite note + profile cache
+- Direct messages (NIP-04 + NIP-17 gift wrap)
+- NIP-65 outbox model — **on by default**; opt out via the "Relay reach" switch in Relays (Settings points there; see the outbox section below)
+- Image lightbox (click to expand, arrow key navigation)
+- Bookmark list (NIP-51 kind 10003) with sidebar nav, **Notes/Articles tabs**, article `a` tag support, **read/unread tracking**
+- Follow suggestions / discovery (follows-of-follows algorithm)
+- Language/script feed filter (Unicode script detection + NIP-32 tags)
+- Skeleton loading states, view fade transitions
+- Note sharing (nevent URI to clipboard)
+- Reply counts on notes
+- Media players (video/audio inline, YouTube/Vimeo/Spotify cards)
+- Multi-account switcher with keychain-backed session restore
+- System tray, keyboard shortcuts, auto-updater
+- **One Vega at a time, `vega --compose`, starting at login, `nostr:` links** — a second launch hands its command line to the running Vega, "Start Vega when I log in" starts it hidden in the tray, and a `nostr:` link clicked anywhere opens in Vega; see "One Vega at a time, and launching it from outside"
+- **Update banner changelog** — "What's new" on the update banner reads the GitHub release notes of every release since the installed version (newest first, `src/lib/releaseNotes.ts`, fetched once when the panel is opened through the proxy-aware HTTP path), and falls back to the updater body only if it has a section for the offered version. Before October 2026 it sliced `latest.json`'s `notes`, which is the workflow's fixed text, so the newest section it could ever show was v0.14.0
+- **Mute-aware search** (v0.13.2) — search results (notes/articles by pubkey + keyword, people by pubkey) honour the mute list, not just the feed
+- **Collapsing compose box** (v0.13.2) — single line when idle, expands on focus; uses focus-within blur semantics so toolbar clicks don't collapse it. **It collapses only after the pointer is released** (`afterPointerRelease`, `src/lib/pointer.ts`): the mousedown of a click below it blurred the box, it collapsed, everything under it moved up two lines, and the mouseup landed on something else, so the first click on the "start here" card, or on the first note, did nothing while the box had focus
+- **Resizable sidebar** (v0.13.2) — drag right edge (160–360px), double-click reset, width persisted to `wrystr_sidebar_width`
+- **NIP-05 verification badges** — cached verification with green checkmark on note cards
+- **Dedicated hashtag pages** — clicking #tag opens a live feed, not generic search
+- **Keyword muting** — word/phrase mute list, client-side filtering across all views
+- **Follow suggestion dismissal** — persistent "don't suggest again" per person
+- **Background notification poller** — 60s polling for mentions, zaps, new followers and new messages; each type independently toggleable; relay-aware startup (waits for connection before first fetch)
+- **Dev-only debug logger** — `debug.log/warn/error` via `src/lib/debug.ts`; uses `import.meta.env.DEV`, silent in production
+- **Trending feed polish** — 24h time window, time decay scoring, articles mixed with notes
+- **NIP-46 remote signer** — bunker:// URI login, session persistence via toPayload/fromPayload, account switching
+- **Media feed** — dedicated "Media" view with All/Videos/Images/Audio tabs; filters notes by embedded media type
+- **Profile media gallery** — "Media" tab on profiles with grid layout; images open lightbox, videos/audio navigate to thread
+- **Emoji picker** — shared categorized emoji picker (Frequent/Faces/Gestures/Objects/Symbols) in compose box, inline reply, thread reply; emoji reaction picker on note cards via a visible smile-plus button
+- **External link opener** — global click handler intercepts http(s) links and opens in system browser via `@tauri-apps/plugin-opener`
+- **Color themes** — 7 built-in themes (Midnight, Light, Catppuccin Mocha, Gruvbox, Nord Frost, Hackerman, Reader); CSS custom properties swapped at runtime; persisted to localStorage. Rules every theme must meet are tested, see "Theme tokens" below
+- **Font size presets** — Small/Normal/Large/Extra Large; a CSS zoom on the window's root box, everything included (not on `<html>`: engines differ on what root zoom does to viewport units); persisted to localStorage
+- **Web of Trust** — Vertex DVM integration (kind 5312→6312); personalized "Followed by people you trust" on profiles with clickable follower avatars
+- **SQLite-backed notifications** — instant load on startup from local cache; relay diff merged in background; read state persists in DB across restarts
+- **SQLite-backed followers cache** — instant load from DB, relay results merged in background; follower count only grows (never lost to partial relay results)
+- **SQLite-backed bookmarks cache** — bookmarked notes load instantly from DB; relay fetch fills in any new additions; articles auto-classified to correct tab
+- **SQLite-backed articles cache** — articles feed (latest tab) loads instantly from DB
+- **Instant own-profile load** — sidebar badge shows name/picture from DB cache immediately, no raw npub on slow relays
+- **Retry-on-empty pattern** — followers, profile notes/articles, hashtag feeds retry once after 3s if relays return empty
+- **Embedded Nostr relay** — Vega's own small Rust relay (`src-tauri/src/relay/`, SQLite-backed; not strfry, which is what the public `relay.veganostr.com` runs) with catch-up sync on startup; notes always available locally
+- **naddr clickable links** — `nostr:naddr1…` references resolve to clickable named links (article titles)
+- **New follower badges** — recently gained followers marked with "new" badge, sorted to top of follows list
+- **Batch bookmark fetch** — fetches bookmarked notes with `{ ids: [...] }` filter; debounced kind 10003 publishes prevent race conditions
+- **Resilient relay pool** — `resetNDK` rebuilds the pool from the stored relay list only; relays found through outbox are found again (an earlier version of this line claimed the opposite)
+- **Relay reach toggle** (v0.15.2) — switch for NIP-65 outbox, in the Relays view (it was also in Settings until October 2026); on by default, turn it off to confine Vega to your configured relays
+- **NIP-17 DM relay routing** (#49) — kind 10050 DM relay lists are honoured: gift-wrap fetches also ask your own published DM relays, and `sendDM` publishes each wrap to its owner's DM relays (recipient's for theirs, yours for the self-copy), always merged with the configured list; gated on Relay reach, cached 10 min, capped at 4 relays per list; your own 10050 relays count as "my relays" for NIP-42 AUTH scope
+- **Relay liveness from fetch outcomes** (#65) — a network that vanishes without closing its sockets left `relay.connected` reading true forever, disarming every reconnect path; reachability is now judged by whether relays actually answer, the embedded relay no longer votes on it, the connection monitor's escalation ladder was repaired, and Messages says it couldn't reach a relay instead of showing an empty inbox. See "Relay liveness" below
+
+**Not yet implemented:**
+- NIP-96 file storage
+- Custom feeds / lists
+- Safe Blossom URL auto-detection (temporarily disabled in v0.12.8 after OOM regression — needs HEAD `Content-Type` validation or known-server whitelist before reintroduction)

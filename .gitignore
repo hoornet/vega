@@ -31,7 +31,8 @@ test/accounts.json
 
 # AI agent / editor state
 .agents/
-.claude/
+.claude/*
+!.claude/rules/
 .omc/
 .pi/
 .windsurf/

@@ -58,6 +58,14 @@ jobs:
       - name: Tauri Rust/npm versions agree
         run: node scripts/check-tauri-versions.mjs
 
+      # The pre-commit hook is opt-in per clone (core.hooksPath is local
+      # config), so a contributor without it, or a commit made with
+      # --no-verify, reaches a pull request unchecked. This runs the same
+      # scanner over every tracked file. The repository is public: CI is the
+      # last point before a merge puts it in main's history for good.
+      - name: No private information in tracked files
+        run: scripts/check-no-leaks.sh --all
+
       # `npm ci --ignore-scripts`, matching release.yml: ci installs the
       # lockfile exactly, and --ignore-scripts blocks postinstall.
       - name: Install dependencies

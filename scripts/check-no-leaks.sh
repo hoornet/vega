@@ -39,8 +39,9 @@ report() {
 if [ "$MODE" = "--all" ]; then
   subject=$(git grep -nI "" -- . ':!package-lock.json' ':!*.lock' ':!scripts/check-no-leaks.sh' 2>/dev/null)
 else
-  # Added lines only, prefixed with the file they came from.
-  subject=$(git diff --cached -U0 --diff-filter=ACM -- . ':!package-lock.json' ':!*.lock' ':!scripts/check-no-leaks.sh' 2>/dev/null \
+  # Added lines only, prefixed with the file they came from. The prefixes are
+  # given, or diff.mnemonicPrefix (i/ w/) leaves every file name out.
+  subject=$(git diff --cached -U0 --diff-filter=ACM --src-prefix=a/ --dst-prefix=b/ -- . ':!package-lock.json' ':!*.lock' ':!scripts/check-no-leaks.sh' 2>/dev/null \
     | awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/{print f": "substr($0,2)}')
 fi
 
@@ -64,6 +65,18 @@ check "API token or access key" \
 # startsWith("nsec1") checks.
 check "Nostr private key (nsec)" \
   "nsec1[023456789acdefghjklmnpqrstuvwxyz]{58}"
+# A password-encrypted key (NIP-49) is still the key to anyone who guesses the password.
+check "Encrypted Nostr private key (ncryptsec)" \
+  "ncryptsec1[023456789acdefghjklmnpqrstuvwxyz]{100,}"
+# A wallet connection code (NIP-47) spends from the wallet; a bunker link with
+# its secret (NIP-46) signs as the account. Real ones carry a 64-hex key, which
+# the tests' placeholders ("abc", "a".repeat(64), `${pubkey}`) never spell out;
+# that key is what makes these sure, so a bunker secret of any length counts
+# (`secret=once` is a working one-time secret).
+check "Wallet connection code (NWC)" \
+  "nostr\+walletconnect://[0-9a-fA-F]{64}\?[^ \"'\`]*secret=[0-9a-fA-F]{64}"
+check "Remote signer link with its secret (bunker)" \
+  "bunker://[0-9a-fA-F]{64}\?[^ \"'\`]*secret=[^&\"'\` ]+"
 
 # ── Local machine paths. Leak the username and the developer's layout. ──────
 check "Hardcoded home directory" \
@@ -103,7 +116,11 @@ if [ "$MODE" = "--all" ]; then
 else
   staged_files=$(git diff --cached --name-only --diff-filter=ACM)
 fi
-bad_files=$(printf '%s\n' "$staged_files" | grep -iE "(^|/)\.env($|\.)|\.pem$|\.key$|(^|/)id_rsa|\.p12$|\.pfx$|(^|/)\.claude/|(^|/)\.omc/" || true)
+# .claude/rules/*.md is the one tracked part of .claude/: the topic rules split out of
+# CLAUDE.md, public text like it, whose added lines get the content checks above.
+# Settings, worktrees and memory under .claude/ stay refused. Settings above all:
+# a hook in a tracked settings file runs whatever a checked-out branch says.
+bad_files=$(printf '%s\n' "$staged_files" | grep -iE "(^|/)\.env($|\.)|\.pem$|\.key$|(^|/)id_rsa|\.p12$|\.pfx$|(^|/)\.claude/|(^|/)\.omc/" | grep -vE '^\.claude/rules/[A-Za-z0-9_.-]+\.md$' || true)
 [ -n "$bad_files" ] && report "File that should not be committed" "$bad_files"
 
 if [ "$findings" -ne 0 ]; then
