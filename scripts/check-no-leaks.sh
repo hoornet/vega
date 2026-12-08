@@ -70,11 +70,13 @@ check "Encrypted Nostr private key (ncryptsec)" \
   "ncryptsec1[023456789acdefghjklmnpqrstuvwxyz]{100,}"
 # A wallet connection code (NIP-47) spends from the wallet; a bunker link with
 # its secret (NIP-46) signs as the account. Real ones carry a 64-hex key, which
-# the tests' placeholders ("abc", "a".repeat(64), `${pubkey}`) never spell out.
+# the tests' placeholders ("abc", "a".repeat(64), `${pubkey}`) never spell out;
+# that key is what makes these sure, so a bunker secret of any length counts
+# (`secret=once` is a working one-time secret).
 check "Wallet connection code (NWC)" \
   "nostr\+walletconnect://[0-9a-fA-F]{64}\?[^ \"'\`]*secret=[0-9a-fA-F]{64}"
 check "Remote signer link with its secret (bunker)" \
-  "bunker://[0-9a-fA-F]{64}\?[^ \"'\`]*secret=[^&\"'\` ]{6,}"
+  "bunker://[0-9a-fA-F]{64}\?[^ \"'\`]*secret=[^&\"'\` ]+"
 
 # ── Local machine paths. Leak the username and the developer's layout. ──────
 check "Hardcoded home directory" \

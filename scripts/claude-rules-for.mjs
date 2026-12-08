@@ -18,15 +18,21 @@
 // file and never by path into the checkout: a hook runs code without asking,
 // and checking out someone's pull request would then run their version of it.
 //
-//   install -Dm644 scripts/claude-rules-for.mjs ~/.claude/hooks/claude-rules-for.mjs
+//   git fetch origin
+//   diff ~/.claude/hooks/claude-rules-for.mjs <(git show origin/main:scripts/claude-rules-for.mjs)   (read what changes)
+//   mkdir -p ~/.claude/hooks && git show origin/main:scripts/claude-rules-for.mjs > ~/.claude/hooks/claude-rules-for.mjs
 //
-// and in .claude/settings.local.json (untracked, per checkout):
+// Take it from origin/main, never from the working tree: the checkout may be
+// someone's pull request, and copying from it installs their code.
+//
+// Then register it in .claude/settings.local.json (untracked, per checkout):
 //
 //   { "hooks": { "PostToolUse": [ { "matcher": "Bash", "hooks": [ { "type": "command",
 //     "command": "node \"$HOME/.claude/hooks/claude-rules-for.mjs\"", "timeout": 10 } ] } ] } }
 //
-// Copy it again when this file changes. A branch can still change the rule files
-// the copy reads; those are data, parsed with a regex and matched with globSync.
+// Install it again, the same way, when this file changes on main. A branch can
+// still change the rule files the copy reads; those are data, parsed with a
+// regex and matched with globSync.
 //
 // The match is fs.globSync over each rule's own patterns, the same call
 // src/lib/claudeRules.test.ts holds the patterns to.
@@ -34,6 +40,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const RULES_DIR = ".claude/rules";
 
@@ -112,7 +119,9 @@ function cli(args) {
   for (const r of rulesFor(files, root)) console.log(`${r.file}\t${r.title}`);
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === new URL(import.meta.url).pathname;
+// fileURLToPath, not URL.pathname: on Windows the pathname is "/C:/…" and never
+// equals the resolved argv path, and the script did nothing there.
+const isMain = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const args = process.argv.slice(2);
   if (args.length > 0) cli(args);
