@@ -91,3 +91,49 @@ describe("the topic rules in .claude/rules", () => {
     expect(list.filter((r) => headings.has(r.title)).map((r) => r.file)).toEqual([]);
   });
 });
+
+// scripts/claude-rules-for.mjs: the hook that names the rules a diff touches,
+// since reading a diff loads none of them.
+interface RulesFor {
+  filesInOutput(output: string, isFile: (f: string) => boolean): string[];
+  rulesFor(files: string[], root: string): { file: string; title: string }[];
+}
+
+async function rulesForScript(): Promise<RulesFor & { cwd: string }> {
+  const { cwd } = await repo();
+  const mod = (await import(/* @vite-ignore */ `${cwd}/scripts/claude-rules-for.mjs`)) as RulesFor;
+  return { ...mod, cwd };
+}
+
+describe("the rules a diff touches", () => {
+  it("reads the files out of diff headers with any prefixes, --stat and --name-only", async () => {
+    const { filesInOutput } = await rulesForScript();
+    const real = new Set(["src/stores/toast.ts", "src/a.ts", "README.md"]);
+    const out = [
+      "diff --git i/src/stores/toast.ts w/src/stores/toast.ts",
+      "--- i/src/stores/toast.ts",
+      "+++ w/src/stores/toast.ts",
+      "+const README = 1;",
+      " src/a.ts | 12 ++--",
+      "README.md",
+      "not/a/file.ts",
+    ].join("\n");
+    expect(filesInOutput(out, (f) => real.has(f)).sort()).toEqual(["README.md", "src/a.ts", "src/stores/toast.ts"]);
+  });
+
+  it("names the rule of a file it governs, and none for a file no rule names", async () => {
+    const { rulesFor, cwd } = await rulesForScript();
+    expect(rulesFor(["src/stores/toast.ts"], cwd).map((r) => r.file)).toContain(".claude/rules/toasts.md");
+    expect(rulesFor(["package-lock.json"], cwd)).toEqual([]);
+  });
+
+  it("finds every rule from the files its own patterns match", async () => {
+    const { rulesFor, cwd } = await rulesForScript();
+    const { list, fs } = await rules();
+    const unreached = list.filter((r) => {
+      const files = r.paths.flatMap((p) => fs.globSync(p, { cwd }));
+      return !rulesFor(files, cwd).some((hit) => hit.file === `.claude/rules/${r.file}`);
+    });
+    expect(unreached.map((r) => r.file)).toEqual([]);
+  });
+});

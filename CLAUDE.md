@@ -168,7 +168,7 @@ Vega is shipped through channels that carry our name: the AUR, winget, GitHub re
 
 ## Topic rules
 
-Everything else this file used to hold lives in `.claude/rules/`, one file per topic, word for word. Claude Code loads a rule when a file its `paths:` names is read or edited. It does not load one for a search, a diff, a lockfile or a pull request on GitHub: when the work touches a topic below without opening its files, read the rule first. A reference elsewhere to a section by name ("see the contact list section") means the rule of that name.
+Everything else this file used to hold lives in `.claude/rules/`, one file per topic, word for word. Claude Code loads a rule when a file its `paths:` names is read or edited. It does not load one for a search, a diff, a lockfile or a pull request on GitHub. For a diff, a hook names them: after any command whose output names changed files (`git diff`, `git show`, `gh pr diff`, `--stat`, `--name-only`), `scripts/claude-rules-for.mjs` (run from `.claude/settings.json`) adds the rules whose `paths:` match those files, once each per session; read them before judging or describing the change. `node scripts/claude-rules-for.mjs <file>...` answers the same by hand. For a search, or when the work touches a topic below without a diff, read the rule first. A reference elsewhere to a section by name ("see the contact list section") means the rule of that name.
 
 A new topic gets a rule file of its own, with the files it governs in `paths:`, and a line here. `src/lib/claudeRules.test.ts` checks that every rule is listed here, that every line here has its rule, and that each rule's paths match files in the repository; a rule whose paths match nothing never loads.
 
