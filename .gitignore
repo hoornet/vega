@@ -33,7 +33,6 @@ test/accounts.json
 .agents/
 .claude/*
 !.claude/rules/
-!.claude/settings.json
 .omc/
 .pi/
 .windsurf/

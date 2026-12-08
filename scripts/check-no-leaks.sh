@@ -114,12 +114,11 @@ if [ "$MODE" = "--all" ]; then
 else
   staged_files=$(git diff --cached --name-only --diff-filter=ACM)
 fi
-# Two parts of .claude/ are tracked: the topic rules split out of CLAUDE.md
-# (.claude/rules/*.md), public text like it, and the project settings that hold
-# the hook naming those rules for a diff (.claude/settings.json). Their added
-# lines get the content checks above. Local settings, worktrees and memory under
-# .claude/ stay refused.
-bad_files=$(printf '%s\n' "$staged_files" | grep -iE "(^|/)\.env($|\.)|\.pem$|\.key$|(^|/)id_rsa|\.p12$|\.pfx$|(^|/)\.claude/|(^|/)\.omc/" | grep -vE '^\.claude/(rules/[A-Za-z0-9_.-]+\.md|settings\.json)$' || true)
+# .claude/rules/*.md is the one tracked part of .claude/: the topic rules split out of
+# CLAUDE.md, public text like it, whose added lines get the content checks above.
+# Settings, worktrees and memory under .claude/ stay refused. Settings above all:
+# a hook in a tracked settings file runs whatever a checked-out branch says.
+bad_files=$(printf '%s\n' "$staged_files" | grep -iE "(^|/)\.env($|\.)|\.pem$|\.key$|(^|/)id_rsa|\.p12$|\.pfx$|(^|/)\.claude/|(^|/)\.omc/" | grep -vE '^\.claude/rules/[A-Za-z0-9_.-]+\.md$' || true)
 [ -n "$bad_files" ] && report "File that should not be committed" "$bad_files"
 
 if [ "$findings" -ne 0 ]; then

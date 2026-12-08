@@ -6,13 +6,27 @@
 // reads none of those files, so the rules that matter most then were not in
 // front of Claude. This closes that gap from the diff itself.
 //
-//   As a Claude Code PostToolUse hook (.claude/settings.json): reads the hook's
+//   As a Claude Code PostToolUse hook: reads the hook's
 //   JSON on stdin, takes the files named in the command's output (diff headers,
 //   --stat and --name-only lines), and adds the matching rules to the context,
 //   each rule once per session.
 //
 //   By hand: node scripts/claude-rules-for.mjs <file>...
 //            git diff --name-only main | node scripts/claude-rules-for.mjs -
+//
+// Install it from a copy outside the repository, never from a tracked settings
+// file and never by path into the checkout: a hook runs code without asking,
+// and checking out someone's pull request would then run their version of it.
+//
+//   install -Dm644 scripts/claude-rules-for.mjs ~/.claude/hooks/claude-rules-for.mjs
+//
+// and in .claude/settings.local.json (untracked, per checkout):
+//
+//   { "hooks": { "PostToolUse": [ { "matcher": "Bash", "hooks": [ { "type": "command",
+//     "command": "node \"$HOME/.claude/hooks/claude-rules-for.mjs\"", "timeout": 10 } ] } ] } }
+//
+// Copy it again when this file changes. A branch can still change the rule files
+// the copy reads; those are data, parsed with a regex and matched with globSync.
 //
 // The match is fs.globSync over each rule's own patterns, the same call
 // src/lib/claudeRules.test.ts holds the patterns to.
