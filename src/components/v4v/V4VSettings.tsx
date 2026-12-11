@@ -35,7 +35,7 @@ export function V4VSettings() {
       <section>
         <label htmlFor={`${autoId}-cap`} className="text-body text-text font-medium">Per-episode cap</label>
         <p className="text-caption text-text-muted mt-1 mb-2">
-          Streaming stops once this many sats have gone to one episode.
+          Streaming stops once this many sats have gone to one episode, however often you play it.
         </p>
         <div className="flex items-center gap-2">
           <input
