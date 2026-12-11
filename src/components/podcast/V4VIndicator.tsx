@@ -49,6 +49,10 @@ export function V4VIndicator() {
   // Tracks when the user explicitly turned off streaming mid-episode.
   // Prevents the auto-start effect from re-engaging until a new episode loads.
   const userDisabledRef = useRef(false);
+  // The episode auto-start last found with nothing left to stream. Every play started it
+  // again, and every start said "Per-episode cap reached" in a toast: after a pause, after
+  // a seek, for an episode paid weeks ago. Tried again once the limits leave something.
+  const cappedGuidRef = useRef<string | null>(null);
 
   const autoEnabled = useV4VStore((s) => s.autoEnabled);
   const defaultRate = useV4VStore((s) => s.defaultRate);
@@ -80,7 +84,8 @@ export function V4VIndicator() {
       hasWallet &&
       !v4vStreaming &&
       !userDisabledRef.current &&
-      episode
+      episode &&
+      !(cappedGuidRef.current === episode.guid && useV4VStore.getState().allowance(episode.guid).left <= 0)
     ) {
       const intervalId = startStreaming(
         episode,
@@ -92,6 +97,8 @@ export function V4VIndicator() {
       if (intervalId >= 0) {
         setV4VStreaming(true, intervalId);
         setV4VEnabled(true);
+      } else {
+        cappedGuidRef.current = episode.guid;
       }
     }
   }, [playbackState, episode?.guid, autoEnabled]);
