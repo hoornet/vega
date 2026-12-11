@@ -240,13 +240,21 @@ export function startStreaming(
       return;
     }
 
+    // A round takes one round of listening and one round of sats, never more: the clock and the
+    // sats go on while a round is paid, and a round that took over ten minutes once paid all that
+    // had piled up for 300 seconds, so the next round found the time but no sats.
+    const roundSats = Math.min(accumulatedSats, fullRound);
+    accumulatedSats -= roundSats;
+    listened -= ROUND_SECONDS;
     // What the limits leave, read now: no more than that goes out in this round.
     const allowed = useV4VStore.getState().allowance(episode.guid);
-    const satsToSend = Math.min(accumulatedSats, allowed.left);
-    accumulatedSats = 0;
-    listened -= ROUND_SECONDS;
-    if (satsToSend <= 0) {
+    if (allowed.left <= 0) {
       stopAtLimit(allowed.limit);
+      return;
+    }
+    const satsToSend = Math.min(roundSats, allowed.left);
+    if (satsToSend <= 0) {
+      publish(false);
       return;
     }
 

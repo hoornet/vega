@@ -169,6 +169,28 @@ describe("streaming: one round at a time", () => {
   });
 });
 
+describe("streaming: a slow round", () => {
+  // Codex on #276: a round paid over ten minutes of listening sent everything that had piled
+  // up and took 300 seconds off the clock, so the next round had the time and no sats, and
+  // stopped with "cap reached" with no limit set.
+  it("pays what piled up one round at a time, and does not read a slow round as a limit", async () => {
+    let finish: (v: string) => void = () => {};
+    vi.mocked(payInvoiceViaNWC).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    startStreaming(episode, 10, NWC, () => {}, listening);
+    await fiveMinutes();
+    await vi.advanceTimersByTimeAsync(12 * 60 * 1000);
+    finish("preimage");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(useV4VStore.getState().capReachedReason).toBeNull();
+    // The slow round's 50, then the twelve minutes while it was paid, five minutes at a time.
+    expect(useV4VStore.getState().currentEpisodeSats).toBe(150);
+    expect(useV4VStore.getState().round).toMatchObject({ sats: 50, paying: false });
+    await fiveMinutes();
+    expect(useV4VStore.getState().currentEpisodeSats).toBe(200);
+    expect(useV4VStore.getState().capReachedReason).toBeNull();
+  });
+});
+
 describe("streaming: the clock is listening time", () => {
   // Until December 2026 the loop was a one-minute interval that never asked the player:
   // a paused episode went on paying until a cap stopped it.
