@@ -111,24 +111,56 @@ function reportFailure(recipient: V4VRecipient, reason: string): void {
   useToastStore.getState().addToast(`Couldn't pay ${clipText(name, 40)}: ${reason}. Streaming goes on.`, "warning", { key: `v4v:${name}` });
 }
 
-let streamingInterval: number | null = null;
-let accumulatedSats = 0;
-let accumulatedMinutes = 0;
-let currentStreamingEpisode: PodcastEpisode | null = null;
-let sessionRecipientSats: Record<string, number> = {};
+/**
+ * Splits a round's sats between recipients in whole sats, exactly `sats` in all, the amount the
+ * countdown announced. Each sat goes to the recipient owed the most, and `owed` carries what each
+ * is still owed (or was paid ahead) to the next round, so a small share is paid in turn instead
+ * of being rounded up every round: with nine recipients, rounding each share up to a sat made a
+ * 10-sat round pay at least nine and possibly more than ten.
+ */
+export function splitRound(sats: number, shares: number[], owed: number[]): { pay: number[]; owed: number[] } {
+  const due = shares.map((share, i) => (owed[i] ?? 0) + sats * share);
+  const pay = shares.map(() => 0);
+  for (let n = Math.floor(sats); n > 0; n--) {
+    let most = 0;
+    for (let i = 1; i < due.length; i++) if (due[i] - pay[i] > due[most] - pay[most]) most = i;
+    pay[most] += 1;
+  }
+  return { pay, owed: due.map((d, i) => d - pay[i]) };
+}
 
+const LIMIT_REASON = { episode: "Per-episode cap reached", week: "Weekly budget reached" } as const;
+
+let streamingInterval: number | null = null;
+
+/** A round of payments goes out after this much listening: one payment per recipient every five minutes, not every minute, so wallets and LNURL servers are not asked sixty times an hour. */
+export const ROUND_SECONDS = 300;
+
+/**
+ * Streams sats while the episode is being listened to.
+ *
+ * The clock is listening time, not wall time: a second counts only when `isListening()` says the
+ * episode is playing. Until December 2026 it was a one-minute interval that never looked at the
+ * player, so a paused episode went on paying until a cap stopped it. Where the round stands is
+ * published as `useV4VStore().round`, for the countdown in the player bar and on Value 4 Value:
+ * the first payment comes after five minutes of listening, and the counter sat at zero until then.
+ *
+ * A round never pays more than the per-episode cap and the weekly budget leave
+ * (`useV4VStore().allowance`), and the countdown shows that amount. Until December 2026 the caps
+ * were checked only before a round, so a 10-sat cap let a 25-sat round through; the per-episode
+ * cap started again whenever streaming was switched off and on; and the weekly budget did not
+ * count the episode playing, whose sats reached the history only when streaming stopped. Each
+ * session is now written to the history as its payments land.
+ */
 export function startStreaming(
   episode: PodcastEpisode,
   satsPerMinute: number,
   nwcUri: string,
   onPayment: (amount: number) => void,
+  isListening: () => boolean,
 ): number {
   stopStreaming();
 
-  accumulatedSats = 0;
-  accumulatedMinutes = 0;
-  currentStreamingEpisode = episode;
-  sessionRecipientSats = {};
   failedThisEpisode = new Set();
   const recipients = getRecipients(episode);
 
@@ -136,43 +168,106 @@ export function startStreaming(
 
   const v4vStore = useV4VStore.getState();
   v4vStore.resetCurrentEpisodeSats();
+  // This session's own totals, for its history entry: a payment that lands after a stop, or
+  // after the next episode began, still goes to the session that sent it.
+  const sessionId = `${episode.guid}:${Date.now()}`;
+  let sessionSats = 0;
+  const perRecipient: Record<string, number> = {};
 
-  // Normalize splits to sum to 100
   const totalSplit = recipients.reduce((sum, r) => sum + r.split, 0);
+  const shares = recipients.map((r) => (totalSplit > 0 ? r.split / totalSplit : 1 / recipients.length));
+  let owed = recipients.map(() => 0);
+  const fullRound = satsPerMinute * (ROUND_SECONDS / 60);
+
+  // Listening since the last round went out, and the sats it has earned (one minute's worth per
+  // full minute). Both keep counting while a round is being paid, so no minute listened is lost.
+  let listened = 0;
+  let accumulatedSats = 0;
+  const publish = (paying: boolean) => {
+    const { left, limit } = useV4VStore.getState().allowance(episode.guid);
+    // A round that takes all that is left is the last one, whether the limits cut it or it
+    // fits exactly (Cursor Bugbot on #276: an exact fit was announced as an ordinary round).
+    const last = left <= fullRound;
+    useV4VStore.getState().setRound({ listened, length: ROUND_SECONDS, sats: Math.min(left, fullRound), paying, limit: last ? limit : null });
+  };
+  const stopAtLimit = (limit: "episode" | "week" | null) => {
+    const reason = LIMIT_REASON[limit ?? "episode"];
+    useToastStore.getState().addToast(reason, "warning", 6000);
+    useV4VStore.getState().setCapReachedReason(reason);
+    stopStreaming();
+  };
+  const record = () => {
+    useV4VStore.getState().upsertHistoryEntry({
+      id: sessionId,
+      episodeGuid: episode.guid,
+      episodeTitle: episode.title,
+      showTitle: episode.showTitle || "",
+      satsStreamed: sessionSats,
+      satsBoosted: 0,
+      recipients: Object.entries(perRecipient).map(([name, sats]) => ({ name, address: "", sats })),
+      timestamp: Date.now(),
+    });
+  };
 
   // One round of payments at a time: a wallet that takes its 30 s per
-  // recipient can still be paying when the next minute fires, and two rounds
+  // recipient can still be paying when the next round is due, and two rounds
   // at once paid twice.
   let paying = false;
-  streamingInterval = window.setInterval(async () => {
-    if (paying) return;
-    // Check budget caps before accumulating
-    const v4v = useV4VStore.getState();
-    if (v4v.isCapReached()) {
-      const reason = v4v.perEpisodeCap > 0 && v4v.currentEpisodeSats >= v4v.perEpisodeCap
-        ? "Per-episode cap reached"
-        : "Weekly budget reached";
-      useToastStore.getState().addToast(reason, "warning", 6000);
-      v4v.setCapReachedReason(reason);
-      stopStreaming();
+  // Nothing left to stream to this episode, or this week: say so now, not after a minute of
+  // counting down to a payment of 0 sats.
+  const atStart = useV4VStore.getState().allowance(episode.guid);
+  if (atStart.left <= 0) {
+    stopAtLimit(atStart.limit);
+    return -1;
+  }
+
+  publish(false);
+  const id = window.setInterval(async () => {
+    if (!isListening()) return;
+    listened += 1;
+
+    // Every second, not once a minute: a boost can spend the weekly budget at any moment. Not
+    // while a round is on its way, whose payments are what brings the allowance down.
+    const { left, limit } = useV4VStore.getState().allowance(episode.guid);
+    if (!paying && left <= 0) {
+      stopAtLimit(limit);
+      return;
+    }
+    if (listened % 60 === 0) {
+      accumulatedSats += satsPerMinute;
+    }
+
+    if (listened < ROUND_SECONDS || paying) {
+      publish(paying);
       return;
     }
 
-    accumulatedMinutes += 1;
-    accumulatedSats += satsPerMinute;
-
-    // Accumulate for 5 minutes before paying to avoid rate limits
-    if (accumulatedMinutes < 5 && accumulatedMinutes > 0) return;
-
-    const satsToSend = accumulatedSats;
-    accumulatedSats = 0;
-    accumulatedMinutes = 0;
+    // A round takes one round of listening and one round of sats, never more: the clock and the
+    // sats go on while a round is paid, and a round that took over ten minutes once paid all that
+    // had piled up for 300 seconds, so the next round found the time but no sats.
+    const roundSats = Math.min(accumulatedSats, fullRound);
+    accumulatedSats -= roundSats;
+    listened -= ROUND_SECONDS;
+    // What the limits leave, read now: no more than that goes out in this round.
+    const allowed = useV4VStore.getState().allowance(episode.guid);
+    if (allowed.left <= 0) {
+      stopAtLimit(allowed.limit);
+      return;
+    }
+    const satsToSend = Math.min(roundSats, allowed.left);
+    if (satsToSend <= 0) {
+      publish(false);
+      return;
+    }
 
     paying = true;
+    publish(true);
+    const split = splitRound(satsToSend, shares, owed);
+    owed = split.owed;
     try {
-    for (const recipient of recipients) {
-      const share = totalSplit > 0 ? recipient.split / totalSplit : 1 / recipients.length;
-      const recipientSats = Math.max(1, Math.round(satsToSend * share));
+    for (const [i, recipient] of recipients.entries()) {
+      const recipientSats = split.pay[i];
+      if (recipientSats <= 0) continue;
       const amountMsats = recipientSats * 1000;
 
       const result = await payRecipient(recipient, amountMsats, nwcUri);
@@ -184,51 +279,27 @@ export function startStreaming(
       onPayment(recipientSats);
       useV4VStore.getState().addCurrentEpisodeSats(recipientSats, result.outcome === "sent");
       const key = recipient.name || recipient.address || "unknown";
-      sessionRecipientSats[key] = (sessionRecipientSats[key] || 0) + recipientSats;
+      perRecipient[key] = (perRecipient[key] || 0) + recipientSats;
+      sessionSats += recipientSats;
+      record();
     }
     } finally {
       paying = false;
+      // Streaming may have been stopped while the round was on its way.
+      if (streamingInterval === id) publish(false);
     }
-  }, 60000); // Every 60 seconds
+  }, 1000);
+  streamingInterval = id;
 
   return streamingInterval;
 }
 
-function recordHistory() {
-  const episode = currentStreamingEpisode;
-  if (!episode) return;
-
-  const v4v = useV4VStore.getState();
-  const totalStreamed = v4v.currentEpisodeSats;
-  if (totalStreamed <= 0) return;
-
-  const recipients = Object.entries(sessionRecipientSats).map(([name, sats]) => ({
-    name,
-    address: "",
-    sats,
-  }));
-
-  v4v.addHistoryEntry({
-    episodeGuid: episode.guid,
-    episodeTitle: episode.title,
-    showTitle: episode.showTitle || "",
-    satsStreamed: totalStreamed,
-    satsBoosted: 0,
-    recipients,
-    timestamp: Date.now(),
-  });
-}
-
 export function stopStreaming() {
   if (streamingInterval !== null) {
-    recordHistory();
     clearInterval(streamingInterval);
     streamingInterval = null;
   }
-  accumulatedSats = 0;
-  accumulatedMinutes = 0;
-  currentStreamingEpisode = null;
-  sessionRecipientSats = {};
+  useV4VStore.getState().setRound(null);
 }
 
 export async function boost(
@@ -255,5 +326,18 @@ export async function boost(
     paid += recipientSats;
   }
 
+  // In the history, which the weekly budget and the dashboard's totals read. Until December 2026
+  // a boost reached only the player bar's counter: it was in no budget and never in History.
+  if (paid > 0) {
+    useV4VStore.getState().addHistoryEntry({
+      episodeGuid: episode.guid,
+      episodeTitle: episode.title,
+      showTitle: episode.showTitle || "",
+      satsStreamed: 0,
+      satsBoosted: paid,
+      recipients: [],
+      timestamp: Date.now(),
+    });
+  }
   return paid;
 }
