@@ -5,7 +5,22 @@ const STORAGE_KEY = "wrystr_v4v";
 const MAX_HISTORY = 500;
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * Seconds listened since the last round went out, out of `length`; `sats` is what the round will
+ * pay, already cut to what the limits leave. `limit` names the limit that cut it, when one did:
+ * this round is then the last that limit allows.
+ */
+export interface StreamRound {
+  listened: number;
+  length: number;
+  sats: number;
+  paying: boolean;
+  limit: "episode" | "week" | null;
+}
+
 export interface V4VHistoryEntry {
+  /** One entry per streaming session, written as its payments land (`upsertHistoryEntry`). */
+  id?: string;
   episodeGuid: string;
   episodeTitle: string;
   showTitle: string;
@@ -30,11 +45,16 @@ interface V4VState extends V4VPersistedState {
   /** The last payment that did not go out, for the dashboard; a toast says it once per episode and recipient. */
   lastFailure: { recipient: string; reason: string; at: number } | null;
   capReachedReason: string | null; // Set when a cap stops streaming
+  /** Where the current round of streaming payments stands, for the countdown; null when not streaming. */
+  round: StreamRound | null;
 
   // Computed
   weeklySpent: () => number;
   weeklyRemaining: () => number;
-  isCapReached: () => boolean;
+  /** Sats streamed to one episode, in every session (the history holds the current one too). */
+  episodeSpent: (episodeGuid: string) => number;
+  /** What streaming to this episode may still pay, and the limit that leaves the least. */
+  allowance: (episodeGuid: string) => { left: number; limit: "episode" | "week" | null };
 
   // Actions
   setAutoEnabled: (v: boolean) => void;
@@ -43,9 +63,12 @@ interface V4VState extends V4VPersistedState {
   setDefaultRate: (v: number) => void;
   setCapReachedReason: (reason: string | null) => void;
   addHistoryEntry: (entry: V4VHistoryEntry) => void;
+  /** Writes the entry with this `id` again, or adds it: a streaming session is recorded as it pays, not only when it stops. */
+  upsertHistoryEntry: (entry: V4VHistoryEntry & { id: string }) => void;
   addCurrentEpisodeSats: (amount: number, unconfirmed?: boolean) => void;
   resetCurrentEpisodeSats: () => void;
   setLastFailure: (failure: { recipient: string; reason: string } | null) => void;
+  setRound: (round: StreamRound | null) => void;
 }
 
 function loadPersisted(): V4VPersistedState {
@@ -82,6 +105,7 @@ export const useV4VStore = create<V4VState>((set, get) => ({
   unconfirmedSats: 0,
   lastFailure: null,
   capReachedReason: null,
+  round: null,
 
   weeklySpent: () => {
     const cutoff = Date.now() - WEEK_MS;
@@ -96,11 +120,17 @@ export const useV4VStore = create<V4VState>((set, get) => ({
     return Math.max(0, weeklyBudget - get().weeklySpent());
   },
 
-  isCapReached: () => {
-    const { perEpisodeCap, currentEpisodeSats } = get();
-    if (perEpisodeCap > 0 && currentEpisodeSats >= perEpisodeCap) return true;
-    if (get().weeklyRemaining() <= 0) return true;
-    return false;
+  episodeSpent: (episodeGuid) =>
+    get().history
+      .filter((e) => e.episodeGuid === episodeGuid)
+      .reduce((sum, e) => sum + e.satsStreamed, 0),
+
+  allowance: (episodeGuid) => {
+    const { perEpisodeCap } = get();
+    const episodeLeft = perEpisodeCap > 0 ? Math.max(0, perEpisodeCap - get().episodeSpent(episodeGuid)) : Infinity;
+    const weekLeft = get().weeklyRemaining();
+    if (episodeLeft === Infinity && weekLeft === Infinity) return { left: Infinity, limit: null };
+    return episodeLeft <= weekLeft ? { left: episodeLeft, limit: "episode" } : { left: weekLeft, limit: "week" };
   },
 
   setAutoEnabled: (v) => {
@@ -149,6 +179,13 @@ export const useV4VStore = create<V4VState>((set, get) => ({
     persist(getPersistable({ ...get(), history }));
   },
 
+  upsertHistoryEntry: (entry) => {
+    const rest = get().history.filter((e) => e.id !== entry.id);
+    const history = [entry, ...rest].slice(0, MAX_HISTORY);
+    set({ history });
+    persist(getPersistable({ ...get(), history }));
+  },
+
   addCurrentEpisodeSats: (amount, unconfirmed = false) => {
     set((s) => ({ currentEpisodeSats: s.currentEpisodeSats + amount, unconfirmedSats: s.unconfirmedSats + (unconfirmed ? amount : 0) }));
   },
@@ -156,4 +193,6 @@ export const useV4VStore = create<V4VState>((set, get) => ({
   resetCurrentEpisodeSats: () => set({ currentEpisodeSats: 0, unconfirmedSats: 0, lastFailure: null, capReachedReason: null }),
 
   setLastFailure: (failure) => set({ lastFailure: failure ? { ...failure, at: Date.now() } : null }),
+
+  setRound: (round) => set({ round }),
 }));

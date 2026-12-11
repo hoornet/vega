@@ -3,12 +3,16 @@ import { usePodcastStore } from "../../stores/podcast";
 import { useV4VStore } from "../../stores/v4v";
 import { useUIStore } from "../../stores/ui";
 import { startStreaming, stopStreaming, boost } from "../../lib/podcast/v4v";
+import { capSentence, clock, roundPercent, roundSentence, secondsLeft } from "../../lib/podcast/streamRound";
 import { SwitchControl } from "../shared/Switch";
 import { Button } from "../shared/Button";
 import { Zap } from "lucide-react";
 import { usePopoverDismiss, type DismissReason } from "../../hooks/usePopoverDismiss";
 
 const NWC_KEY = "wrystr_nwc_uri";
+
+/** Streaming counts listening time: a second counts only while the episode plays. */
+const isListening = () => usePodcastStore.getState().playbackState === "playing";
 
 // Track which episodes have shown the nudge this session (not persisted)
 const nudgedGuids = new Set<string>();
@@ -49,6 +53,14 @@ export function V4VIndicator() {
   const autoEnabled = useV4VStore((s) => s.autoEnabled);
   const defaultRate = useV4VStore((s) => s.defaultRate);
   const capReachedReason = useV4VStore((s) => s.capReachedReason);
+  const perEpisodeCap = useV4VStore((s) => s.perEpisodeCap);
+  const weeklyBudget = useV4VStore((s) => s.weeklyBudget);
+  // A limit stops streaming in the streaming code, which does not reach the player store, so
+  // `v4vStreaming` stays true: the switch read "on" over a stream that had stopped.
+  const streamingNow = v4vStreaming && !capReachedReason;
+  const round = useV4VStore((s) => s.round);
+  // Buffering holds the countdown too, but says nothing: it is not the listener's doing.
+  const stopped = playbackState === "paused" || playbackState === "idle";
 
   const nwcUri = localStorage.getItem(NWC_KEY) ?? "";
   const hasWallet = !!nwcUri;
@@ -75,6 +87,7 @@ export function V4VIndicator() {
         defaultRate,
         nwcUri,
         (amount) => addStreamedSats(amount),
+        isListening,
       );
       if (intervalId >= 0) {
         setV4VStreaming(true, intervalId);
@@ -105,7 +118,7 @@ export function V4VIndicator() {
   const toggleStreaming = useCallback(() => {
     if (!episode || !hasWallet) return;
 
-    if (v4vStreaming) {
+    if (streamingNow) {
       userDisabledRef.current = true;
       stopStreaming();
       setV4VStreaming(false);
@@ -118,13 +131,14 @@ export function V4VIndicator() {
         rate,
         nwcUri,
         (amount) => addStreamedSats(amount),
+        isListening,
       );
       if (intervalId >= 0) {
         setV4VStreaming(true, intervalId);
         setV4VEnabled(true);
       }
     }
-  }, [episode, v4vStreaming, v4vSatsPerMinute, defaultRate, autoEnabled, nwcUri, hasWallet]);
+  }, [episode, streamingNow, v4vSatsPerMinute, defaultRate, autoEnabled, nwcUri, hasWallet]);
 
   const handleBoost = useCallback(async () => {
     if (!episode || !hasWallet || boosting) return;
@@ -147,11 +161,11 @@ export function V4VIndicator() {
         ref={triggerRef}
         aria-expanded={open}
         onClick={() => { setOpen(!open); setShowNudge(false); }}
-        className={`text-ui px-1.5 py-0.5 rounded-sm transition-colors flex items-center gap-1 ${
+        className={`relative text-ui px-1.5 py-0.5 rounded-sm transition-colors flex items-center gap-1 ${
           capReachedReason
             ? "text-text-dim bg-border/50"
             : v4vStreaming
-              ? "text-zap bg-zap/10 animate-pulse"
+              ? "text-zap bg-zap/10"
               : hasRecipients
                 ? "text-zap bg-zap/10 hover:bg-zap/20"
                 : "text-text-dim hover:text-text"
@@ -167,6 +181,21 @@ export function V4VIndicator() {
             ? `⚡ ${v4vTotalStreamed} sats`
             : hasRecipients ? "⚡ V4V" : "V4V"
         }
+        {/* How long until the next payment, in listening time. The first one comes after five
+            minutes, and the counter alone sat at 0 until then, which looked broken. */}
+        {v4vStreaming && round && !capReachedReason && (
+          <>
+            <span className="text-caption text-text-muted tabular-nums">
+              · {round.paying ? "paying…" : stopped ? "paused" : clock(secondsLeft(round))}
+            </span>
+            <span aria-hidden="true" className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-zap/20 overflow-hidden">
+              <span
+                className="block h-full bg-zap motion-safe:transition-[width] motion-safe:duration-1000 motion-safe:ease-linear"
+                style={{ width: `${round.paying ? 100 : roundPercent(round)}%` }}
+              />
+            </span>
+          </>
+        )}
       </button>
 
       {/* Brief nudge when V4V episode starts — once per episode per session */}
@@ -208,8 +237,14 @@ export function V4VIndicator() {
               {/* Toggle */}
               <div className="flex items-center justify-between mb-2">
                 <label id={`${streamId}-label`} htmlFor={streamId} className="text-caption text-text-muted cursor-pointer">Stream sats</label>
-                <SwitchControl id={streamId} size="sm" checked={v4vStreaming} onChange={() => toggleStreaming()} aria-labelledby={`${streamId}-label`} />
+                <SwitchControl id={streamId} size="sm" checked={streamingNow} onChange={() => toggleStreaming()} aria-labelledby={`${streamId}-label`} />
               </div>
+              {streamingNow && round && (
+                <p className="text-caption text-text-muted mb-2">{roundSentence(round, !stopped)}</p>
+              )}
+              {capReachedReason && (
+                <p className="text-caption text-text-muted mb-2">{capSentence(capReachedReason, perEpisodeCap, weeklyBudget)}</p>
+              )}
 
               {/* Recipients */}
               {episode.value && episode.value.length > 0 && (

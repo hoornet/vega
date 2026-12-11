@@ -3,6 +3,7 @@ import { useV4VStore } from "../../stores/v4v";
 import { useLightningStore } from "../../stores/lightning";
 import { useUIStore } from "../../stores/ui";
 import { Button } from "../shared/Button";
+import { roundPercent, roundSentence, secondsLeft, spokenDuration } from "../../lib/podcast/streamRound";
 
 function BudgetBar({ label, spent, total }: { label: string; spent: number; total: number }) {
   if (total <= 0) return null;
@@ -37,6 +38,9 @@ export function V4VDashboard() {
   const episode = usePodcastStore((s) => s.currentEpisode);
   const v4vStreaming = usePodcastStore((s) => s.v4vStreaming);
   const v4vTotalStreamed = usePodcastStore((s) => s.v4vTotalStreamed);
+  const playbackState = usePodcastStore((s) => s.playbackState);
+  const round = useV4VStore((s) => s.round);
+  const stopped = playbackState === "paused" || playbackState === "idle";
 
   const autoEnabled = useV4VStore((s) => s.autoEnabled);
   const perEpisodeCap = useV4VStore((s) => s.perEpisodeCap);
@@ -48,13 +52,17 @@ export function V4VDashboard() {
   const capReachedReason = useV4VStore((s) => s.capReachedReason);
   const history = useV4VStore((s) => s.history);
   const weeklySpent = useV4VStore((s) => s.weeklySpent)();
+  // What the per-episode cap counts: every session of this episode, not only the one running.
+  const episodeSpent = episode ? history.filter((e) => e.episodeGuid === episode.guid).reduce((sum, e) => sum + e.satsStreamed, 0) : 0;
 
   const hasRecipients = episode?.value && episode.value.length > 0;
   const nwcUri = useLightningStore((s) => s.nwcUri);
   const openSettings = useUIStore((s) => s.openSettings);
 
   // All-time stats
-  const allTimeSats = history.reduce((sum, e) => sum + e.satsStreamed + e.satsBoosted, 0) + v4vTotalStreamed;
+  // The history holds everything: a streaming session is written as it pays, a boost when it is paid.
+  // Adding the player bar's counter on top counted the running session twice.
+  const allTimeSats = history.reduce((sum, e) => sum + e.satsStreamed + e.satsBoosted, 0);
   const episodesSupported = new Set(history.map((e) => e.episodeGuid)).size;
 
   return (
@@ -79,7 +87,7 @@ export function V4VDashboard() {
           <div className="text-body text-text-dim">
             Playing <span className="text-text">{episode.title}</span> — no V4V recipients.
           </div>
-        ) : v4vStreaming ? (
+        ) : v4vStreaming && !capReachedReason ? (  /* a limit stops streaming without clearing the player's flag */
           <div className="bg-zap/5 border border-zap/20 rounded-lg p-3">
             <div className="flex items-center gap-2 mb-2">
               <span className="text-zap animate-pulse">&#9889;</span>
@@ -93,6 +101,25 @@ export function V4VDashboard() {
               {v4vTotalStreamed} sats this session · {episode.value?.length} recipients
               {unconfirmedSats > 0 && <span> ({unconfirmedSats} sent, not yet confirmed by your wallet)</span>}
             </div>
+            {round && (
+              <div className="mt-3">
+                <p className="text-caption text-text-muted mb-1">{roundSentence(round, !stopped)}</p>
+                <div
+                  role="progressbar"
+                  aria-label="Next payment"
+                  aria-valuemin={0}
+                  aria-valuemax={round.length}
+                  aria-valuenow={Math.min(round.listened, round.length)}
+                  aria-valuetext={round.paying ? "Paying now" : `${spokenDuration(secondsLeft(round))} of listening to go`}
+                  className="h-1.5 bg-border rounded-full overflow-hidden"
+                >
+                  <div
+                    className="h-full rounded-full bg-zap motion-safe:transition-[width] motion-safe:duration-1000 motion-safe:ease-linear"
+                    style={{ width: `${round.paying ? 100 : roundPercent(round)}%` }}
+                  />
+                </div>
+              </div>
+            )}
             {lastFailure && (
               <p role="status" className="text-danger text-caption mt-1">Couldn't pay {lastFailure.recipient}: {lastFailure.reason}.</p>
             )}
@@ -123,7 +150,7 @@ export function V4VDashboard() {
       {(perEpisodeCap > 0 || weeklyBudget > 0) && (
         <section className="mb-6">
           <h2 className="text-text-dim text-micro uppercase tracking-widest mb-3">Budget</h2>
-          <BudgetBar label="This episode" spent={currentEpisodeSats} total={perEpisodeCap} />
+          <BudgetBar label="This episode" spent={episodeSpent} total={perEpisodeCap} />
           <BudgetBar label="This week" spent={weeklySpent} total={weeklyBudget} />
         </section>
       )}
