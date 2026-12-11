@@ -309,6 +309,12 @@ describe("streaming: the limits", () => {
     expect(useV4VStore.getState().capReachedReason).toBe("Weekly budget reached");
   });
 
+  it("says a round is the last one when it takes exactly what is left", async () => {
+    useV4VStore.setState({ perEpisodeCap: 25 });
+    startStreaming(nine, 5, NWC, () => {}, listening);
+    expect(useV4VStore.getState().round).toMatchObject({ sats: 25, limit: "episode" });
+  });
+
   it("does not start when the episode has had its cap, and says why at once", async () => {
     useV4VStore.setState({ perEpisodeCap: 10, history: [{ episodeGuid: "ep1", episodeTitle: "Episode", showTitle: "Show", satsStreamed: 25, satsBoosted: 0, recipients: [], timestamp: Date.now() }] });
     expect(startStreaming(episode, 5, NWC, () => {}, listening)).toBe(-1);

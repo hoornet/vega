@@ -185,8 +185,10 @@ export function startStreaming(
   let accumulatedSats = 0;
   const publish = (paying: boolean) => {
     const { left, limit } = useV4VStore.getState().allowance(episode.guid);
-    const cut = left < fullRound;
-    useV4VStore.getState().setRound({ listened, length: ROUND_SECONDS, sats: cut ? left : fullRound, paying, limit: cut ? limit : null });
+    // A round that takes all that is left is the last one, whether the limits cut it or it
+    // fits exactly (Cursor Bugbot on #276: an exact fit was announced as an ordinary round).
+    const last = left <= fullRound;
+    useV4VStore.getState().setRound({ listened, length: ROUND_SECONDS, sats: Math.min(left, fullRound), paying, limit: last ? limit : null });
   };
   const stopAtLimit = (limit: "episode" | "week" | null) => {
     const reason = LIMIT_REASON[limit ?? "episode"];

@@ -46,7 +46,6 @@ export function V4VDashboard() {
   const perEpisodeCap = useV4VStore((s) => s.perEpisodeCap);
   const weeklyBudget = useV4VStore((s) => s.weeklyBudget);
   const defaultRate = useV4VStore((s) => s.defaultRate);
-  const currentEpisodeSats = useV4VStore((s) => s.currentEpisodeSats);
   const unconfirmedSats = useV4VStore((s) => s.unconfirmedSats);
   const lastFailure = useV4VStore((s) => s.lastFailure);
   const capReachedReason = useV4VStore((s) => s.capReachedReason);
@@ -132,7 +131,8 @@ export function V4VDashboard() {
             </div>
             <div className="text-caption text-text-muted truncate">{episode.title}</div>
             <div className="text-caption text-text-dim mt-1">
-              {currentEpisodeSats} sats streamed to {episode.value?.length} recipients
+              {/* The episode's whole History, not this session: the cap counts every session. */}
+              {episodeSpent} sats streamed to this episode, across {episode.value?.length} recipients
               {unconfirmedSats > 0 && <span className="text-text-dim"> ({unconfirmedSats} sent, not yet confirmed by your wallet)</span>}
             </div>
             {lastFailure && (
