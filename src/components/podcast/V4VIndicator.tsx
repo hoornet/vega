@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useId, useRef } from "react";
-import { usePodcastStore } from "../../stores/podcast";
+import { episodeKey, usePodcastStore } from "../../stores/podcast";
 import { useV4VStore } from "../../stores/v4v";
 import { useUIStore } from "../../stores/ui";
 import { startStreaming, stopStreaming, boost } from "../../lib/podcast/v4v";
@@ -49,10 +49,10 @@ export function V4VIndicator() {
   // Tracks when the user explicitly turned off streaming mid-episode.
   // Prevents the auto-start effect from re-engaging until a new episode loads.
   const userDisabledRef = useRef(false);
-  // The episode auto-start last found with nothing left to stream. Every play started it
+  // Auto-start found nothing left to stream to this episode. Every play started it
   // again, and every start said "Per-episode cap reached" in a toast: after a pause, after
   // a seek, for an episode paid weeks ago. Tried again once the limits leave something.
-  const cappedGuidRef = useRef<string | null>(null);
+  const cappedRef = useRef(false);
 
   const autoEnabled = useV4VStore((s) => s.autoEnabled);
   const defaultRate = useV4VStore((s) => s.defaultRate);
@@ -70,10 +70,13 @@ export function V4VIndicator() {
   const hasWallet = !!nwcUri;
   const hasRecipients = episode?.value && episode.value.length > 0;
 
-  // Reset user-disabled flag when a new episode loads
+  const currentKey = episode ? episodeKey(episode) : null;
+
+  // A new episode starts over: streaming switched off, or a cap found spent, was the last one's.
   useEffect(() => {
     userDisabledRef.current = false;
-  }, [episode?.guid]);
+    cappedRef.current = false;
+  }, [currentKey]);
 
   // Auto-start streaming when autoEnabled and V4V episode starts playing
   useEffect(() => {
@@ -85,7 +88,7 @@ export function V4VIndicator() {
       !v4vStreaming &&
       !userDisabledRef.current &&
       episode &&
-      !(cappedGuidRef.current === episode.guid && useV4VStore.getState().allowance(episode.guid).left <= 0)
+      !(cappedRef.current && useV4VStore.getState().allowance(episode.guid).left <= 0)
     ) {
       const intervalId = startStreaming(
         episode,
@@ -98,10 +101,10 @@ export function V4VIndicator() {
         setV4VStreaming(true, intervalId);
         setV4VEnabled(true);
       } else {
-        cappedGuidRef.current = episode.guid;
+        cappedRef.current = true;
       }
     }
-  }, [playbackState, episode?.guid, autoEnabled]);
+  }, [playbackState, currentKey, autoEnabled]);
 
   // Show nudge when a V4V episode starts playing and streaming is off (manual mode)
   useEffect(() => {
@@ -153,7 +156,11 @@ export function V4VIndicator() {
     if (!amount || amount <= 0) return;
 
     setBoosting(true);
-    const paid = await boost(episode, amount, nwcUri);
+    const isCurrent = () => {
+      const now = usePodcastStore.getState().currentEpisode;
+      return !!now && episodeKey(now) === episodeKey(episode);
+    };
+    const paid = await boost(episode, amount, nwcUri, isCurrent);
     if (paid > 0) addStreamedSats(paid);
     setBoosting(false);
   }, [episode, boostAmount, nwcUri, hasWallet, boosting]);

@@ -8,6 +8,8 @@ import { forThisAccount } from "../lib/toastActions";
 import { stillAccount } from "../lib/currentAccount";
 import { explainPublishError } from "../lib/publishErrors";
 import { withinTime } from "../lib/timeLimit";
+import { stopStreaming } from "../lib/podcast/v4v";
+import { useV4VStore } from "./v4v";
 
 const STORAGE_KEY = "wrystr_podcast";
 const SUBS_KEY_LEGACY = "wrystr_podcast_subs";
@@ -332,6 +334,11 @@ interface PodcastState {
 
 const persisted = loadPersistedState();
 
+/** What makes an episode the same one: its address counts too, since two shows can use one guid. */
+export function episodeKey(episode: PodcastEpisode): string {
+  return `${episode.guid}\n${episode.enclosureUrl}`;
+}
+
 export const usePodcastStore = create<PodcastState>((set, get) => ({
   currentEpisode: null,
   playbackState: "idle",
@@ -350,6 +357,16 @@ export const usePodcastStore = create<PodcastState>((set, get) => ({
   activePubkey: null,
 
   play: (episode) => {
+    const playing = get().currentEpisode;
+    // A stream pays one episode's makers, so it ends with that episode; auto-stream starts the
+    // next one's when it plays. Until December 2026 it ran on under the next episode and paid
+    // the first one's makers for it.
+    if (!playing || episodeKey(playing) !== episodeKey(episode)) {
+      stopStreaming();
+      // With it goes what was said about that episode: a cap it reached, a failed payment.
+      useV4VStore.getState().resetCurrentEpisodeSats();
+      set({ v4vStreaming: false, v4vIntervalId: null });
+    }
     const position = get().loadProgress(episode.guid);
     set({
       currentEpisode: episode,
@@ -416,8 +433,7 @@ export const usePodcastStore = create<PodcastState>((set, get) => ({
   }),
 
   stop: () => {
-    const { v4vIntervalId } = get();
-    if (v4vIntervalId !== null) clearInterval(v4vIntervalId);
+    stopStreaming();
     get().saveProgress();
     set({
       currentEpisode: null,

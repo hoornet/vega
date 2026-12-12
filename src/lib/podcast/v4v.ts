@@ -101,14 +101,18 @@ async function payRecipient(
   return { outcome: "failed", reason: "the address is neither a Lightning address nor a node key" };
 }
 
-/** Once per episode and recipient: a payment that did not go out, on the dashboard and in a toast. */
-let failedThisEpisode = new Set<string>();
-function reportFailure(recipient: V4VRecipient, reason: string): void {
+/**
+ * A payment that did not go out: on the dashboard, and in a toast once per recipient. `told` is the
+ * names one stream or one boost has said already; shared between them, a late failure of the last
+ * episode's kept the next episode's quiet. `onCard` is false once its episode is no longer the one
+ * on the dashboard.
+ */
+function reportFailure(recipient: V4VRecipient, reason: string, told: Set<string>, { onCard, streaming }: { onCard: boolean; streaming: boolean }): void {
   const name = recipient.name || recipient.address || "a recipient";
-  useV4VStore.getState().setLastFailure({ recipient: name, reason });
-  if (failedThisEpisode.has(name)) return;
-  failedThisEpisode.add(name);
-  useToastStore.getState().addToast(`Couldn't pay ${clipText(name, 40)}: ${reason}. Streaming goes on.`, "warning", { key: `v4v:${name}` });
+  if (onCard) useV4VStore.getState().setLastFailure({ recipient: name, reason });
+  if (told.has(name)) return;
+  told.add(name);
+  useToastStore.getState().addToast(`Couldn't pay ${clipText(name, 40)}: ${reason}.${streaming ? " Streaming goes on." : ""}`, "warning", { key: `v4v:${name}` });
 }
 
 /**
@@ -161,7 +165,7 @@ export function startStreaming(
 ): number {
   stopStreaming();
 
-  failedThisEpisode = new Set();
+  const told = new Set<string>();
   const recipients = getRecipients(episode);
 
   if (recipients.length === 0) return -1;
@@ -271,13 +275,15 @@ export function startStreaming(
       const amountMsats = recipientSats * 1000;
 
       const result = await payRecipient(recipient, amountMsats, nwcUri);
+      // False when streaming stopped, or moved to the next episode, while this was on its way.
+      const streaming = streamingInterval === id;
       if (result.outcome === "failed") {
-        reportFailure(recipient, result.reason);
+        reportFailure(recipient, result.reason, told, { onCard: streaming, streaming });
         continue;
       }
       // Paid, or sent without the wallet's answer: the sats left either way.
       onPayment(recipientSats);
-      useV4VStore.getState().addCurrentEpisodeSats(recipientSats, result.outcome === "sent");
+      if (streaming) useV4VStore.getState().addCurrentEpisodeSats(recipientSats, result.outcome === "sent");
       const key = recipient.name || recipient.address || "unknown";
       perRecipient[key] = (perRecipient[key] || 0) + recipientSats;
       sessionSats += recipientSats;
@@ -302,16 +308,19 @@ export function stopStreaming() {
   useV4VStore.getState().setRound(null);
 }
 
+/** `isCurrent` says whether the boosted episode is still the one playing when a payment ends. */
 export async function boost(
   episode: PodcastEpisode,
   totalSats: number,
   nwcUri: string,
+  isCurrent: () => boolean = () => true,
 ): Promise<number> {
   const recipients = getRecipients(episode);
   if (recipients.length === 0) return 0;
 
   const totalSplit = recipients.reduce((sum, r) => sum + r.split, 0);
   let paid = 0;
+  const told = new Set<string>();
 
   for (const recipient of recipients) {
     const share = totalSplit > 0 ? recipient.split / totalSplit : 1 / recipients.length;
@@ -320,7 +329,7 @@ export async function boost(
 
     const result = await payRecipient(recipient, amountMsats, nwcUri);
     if (result.outcome === "failed") {
-      reportFailure(recipient, result.reason);
+      reportFailure(recipient, result.reason, told, { onCard: isCurrent(), streaming: false });
       continue;
     }
     paid += recipientSats;
