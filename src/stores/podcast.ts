@@ -334,6 +334,11 @@ interface PodcastState {
 
 const persisted = loadPersistedState();
 
+/** What makes an episode the same one: its address counts too, since two shows can use one guid. */
+export function episodeKey(episode: PodcastEpisode): string {
+  return `${episode.guid}\n${episode.enclosureUrl}`;
+}
+
 export const usePodcastStore = create<PodcastState>((set, get) => ({
   currentEpisode: null,
   playbackState: "idle",
@@ -355,8 +360,8 @@ export const usePodcastStore = create<PodcastState>((set, get) => ({
     const playing = get().currentEpisode;
     // A stream pays one episode's makers, so it ends with that episode; auto-stream starts the
     // next one's when it plays. Until December 2026 it ran on under the next episode and paid
-    // the first one's makers for it. The address counts too: two shows can use the same guid.
-    if (playing?.guid !== episode.guid || playing.enclosureUrl !== episode.enclosureUrl) {
+    // the first one's makers for it.
+    if (!playing || episodeKey(playing) !== episodeKey(episode)) {
       stopStreaming();
       // With it goes what was said about that episode: a cap it reached, a failed payment.
       useV4VStore.getState().resetCurrentEpisodeSats();

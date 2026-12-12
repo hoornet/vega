@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, act, cleanup } from "@testing-library/react";
+import { render, act, cleanup, within } from "@testing-library/react";
 import type { PodcastEpisode } from "../../types/podcast";
 
 // Every payment the wallet was asked for, as "episode:sats" (each episode has one node key), and
@@ -131,6 +131,29 @@ describe("streaming when another episode is played", () => {
     await start(ep("a", { enclosureUrl: "https://other.example/a.mp3", value: [{ name: "Other", type: "node", address: "02" + "d".repeat(64), split: 100 }] }));
     await minutes(5);
     expect(wallet.paid).toEqual(["d:50"]);
+  });
+
+  // Cursor Bugbot on #287: auto-start still went by the guid alone.
+  it("does not take streaming switched off on one show for the other's episode with the same id", async () => {
+    await start(a);
+    const ui = within(document.body);
+    await act(async () => { ui.getByTitle("Value 4 Value").click(); });
+    await act(async () => { ui.getByRole("switch", { name: "Stream sats" }).click(); });
+    expect(player().v4vStreaming).toBe(false);
+    await start(ep("a", { enclosureUrl: "https://other.example/a.mp3", value: [{ name: "Other", type: "node", address: "02" + "d".repeat(64), split: 100 }] }));
+    await minutes(5);
+    expect(wallet.paid).toEqual(["d:50"]);
+  });
+
+  it("says again that an episode has had its cap when it is played after another", async () => {
+    useV4VStore.setState({ perEpisodeCap: 50, history: [{ episodeGuid: "a", episodeTitle: "a", showTitle: "Show", satsStreamed: 50, satsBoosted: 0, recipients: [], timestamp: Date.now() }] });
+    await start(a);
+    expect(useV4VStore.getState().capReachedReason).toBe("Per-episode cap reached");
+    await start(b);
+    expect(useV4VStore.getState().capReachedReason).toBeNull();
+    await start(a);
+    expect(useV4VStore.getState().capReachedReason).toBe("Per-episode cap reached");
+    expect(wallet.paid).toEqual([]);
   });
 
   it("books a payment that lands after the switch to the episode that sent it, and to nothing on screen", async () => {
