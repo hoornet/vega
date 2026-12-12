@@ -41,6 +41,16 @@ describe("PodcastPlayerBar: after a seek", () => {
     expect(screen.getByTitle("Pause")).toBeTruthy();
   });
 
+  it("is paused by the space bar while it is still loading", () => {
+    audioIs(audio, { readyState: 2 });
+    fireEvent.keyDown(window, { code: "Space" });
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    audioIs(audio, { paused: true });
+    fireEvent.pause(audio);
+    expect(state()).toBe("paused");
+    expect(screen.getByTitle("Play")).toBeTruthy();
+  });
+
   it.each([
     ["still seeking", { seeking: true }],
     ["out of data", { readyState: 2 }],

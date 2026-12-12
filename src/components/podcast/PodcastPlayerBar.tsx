@@ -197,6 +197,8 @@ export function PodcastPlayerBar() {
           audio.play().catch(() => {});
         } else {
           audio.pause();
+          // Said here too: onPause ignores a pause while the player is "loading".
+          pause();
         }
       }
     };
