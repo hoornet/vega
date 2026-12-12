@@ -2,6 +2,7 @@ import { useRef, useEffect, useCallback, useState } from "react";
 import type { PodcastEpisode } from "../../types/podcast";
 import { usePodcastStore } from "../../stores/podcast";
 import { publishNote } from "../../lib/nostr";
+import { useUIStore } from "../../stores/ui";
 import { useCanSign } from "../../stores/user";
 import { stopStreaming } from "../../lib/podcast/v4v";
 import { V4VIndicator } from "./V4VIndicator";
@@ -61,10 +62,29 @@ function ShareButton({ episode }: { episode: PodcastEpisode | null }) {
 
 const RATES = [1, 1.5, 2];
 
+/** The window's width in layout px, under the text-size zoom: the sideways `--window-h` (App.tsx). */
+function useLayoutWidth(): number {
+  const zoom = useUIStore((s) => s.fontSize) / 14;
+  const [inner, setInner] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const measure = () => setInner(window.innerWidth);
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+  return inner / zoom;
+}
+
 export function PodcastPlayerBar() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const saveTimerRef = useRef<number | null>(null);
   const [audioError, setAudioError] = useState<string | null>(null);
+
+  // The bar is one row at every width. The seek bar was the only part that could give way, so it
+  // went to nothing and the length ran into the speed button. Now the title gives way first, and
+  // what says least goes as the window narrows: the word "vol", then the episode's length.
+  const layoutWidth = useLayoutWidth();
+  const compact = layoutWidth < 800;
+  const tight = layoutWidth < 680;
 
   const episode = usePodcastStore((s) => s.currentEpisode);
   const playbackState = usePodcastStore((s) => s.playbackState);
@@ -265,7 +285,7 @@ export function PodcastPlayerBar() {
         }}
       />
       {!episode ? null : (
-      <div data-player-bar className="shrink-0 h-14 border-t border-border-subtle bg-bg flex items-center gap-3 px-3">
+      <div data-player-bar className={`shrink-0 h-14 border-t border-border-subtle bg-bg flex items-center ${compact ? "gap-2 px-2" : "gap-3 px-3"}`}>
         {/* Artwork */}
         {artwork && (
           <img
@@ -277,7 +297,7 @@ export function PodcastPlayerBar() {
         )}
 
         {/* Title + show */}
-        <div className="min-w-0 w-40 shrink-0">
+        <div className="min-w-0 w-40" title={`${episode.title} · ${episode.showTitle}`}>
           {/* The bar is 56px tall. Three stacked lines only fit at 16 + 20 + 16. */}
           {audioError && <div className="text-caption leading-4 text-danger truncate">{audioError}</div>}
           <div className="text-ui text-text truncate">{episode.title}</div>
@@ -305,9 +325,9 @@ export function PodcastPlayerBar() {
         </button>
 
         {/* Seek bar */}
-        <div className="flex-1 flex items-center gap-2 min-w-0">
+        <div className="flex-1 flex items-center gap-2">
           <span className="text-caption text-text-dim w-12 text-right shrink-0">{formatTime(currentTime)}</span>
-          <div className="flex-1 relative h-4 flex items-center">
+          <div className="flex-1 min-w-12 relative h-4 flex items-center">
             <div className="absolute inset-x-0 h-1 bg-border rounded-full">
               <div
                 className="h-full bg-accent rounded-full transition-[width] duration-200"
@@ -316,6 +336,8 @@ export function PodcastPlayerBar() {
             </div>
             <input
               type="range"
+              aria-label="Position"
+              aria-valuetext={`${formatTime(currentTime)} of ${formatTime(duration)}`}
               min={0}
               max={duration || 0}
               step={1}
@@ -324,7 +346,7 @@ export function PodcastPlayerBar() {
               className="absolute inset-0 w-full opacity-0 cursor-pointer"
             />
           </div>
-          <span className="text-caption text-text-dim w-12 shrink-0">{formatTime(duration)}</span>
+          {!tight && <span className="text-caption text-text-dim w-12 shrink-0">{formatTime(duration)}</span>}
         </div>
 
         {/* Speed */}
@@ -338,9 +360,11 @@ export function PodcastPlayerBar() {
 
         {/* Volume */}
         <div className="flex items-center gap-1 shrink-0">
-          <span className="text-caption text-text-dim">vol</span>
+          {!compact && <span aria-hidden="true" className="text-caption text-text-dim">vol</span>}
           <input
             type="range"
+            aria-label="Volume"
+            title="Volume"
             min={0}
             max={1}
             step={0.05}
