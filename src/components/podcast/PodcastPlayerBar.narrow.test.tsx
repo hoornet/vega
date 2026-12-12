@@ -65,6 +65,9 @@ describe("PodcastPlayerBar in a narrow window", () => {
     const block = screen.getByText("Episode").parentElement!;
     expect(block.className).not.toContain("shrink-0");
     expect(block.title).toBe("Episode · Show");
+    // Audio from a note has no show.
+    act(() => usePodcastStore.setState({ currentEpisode: { ...episode, showTitle: "" } }));
+    expect(block.title).toBe("Episode");
     expect(screen.getByRole("slider", { name: "Position" }).parentElement!.className).toContain("min-w-12");
   });
 });
