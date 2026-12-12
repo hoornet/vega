@@ -156,7 +156,11 @@ export function V4VIndicator() {
     if (!amount || amount <= 0) return;
 
     setBoosting(true);
-    const paid = await boost(episode, amount, nwcUri);
+    const isCurrent = () => {
+      const now = usePodcastStore.getState().currentEpisode;
+      return !!now && episodeKey(now) === episodeKey(episode);
+    };
+    const paid = await boost(episode, amount, nwcUri, isCurrent);
     if (paid > 0) addStreamedSats(paid);
     setBoosting(false);
   }, [episode, boostAmount, nwcUri, hasWallet, boosting]);

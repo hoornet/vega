@@ -181,4 +181,35 @@ describe("streaming when another episode is played", () => {
     expect(useV4VStore.getState().lastFailure).toBeNull();
     expect(useToastStore.getState().toasts.map((t) => t.message)).toEqual(["Couldn't pay a: Insufficient balance."]);
   });
+
+  // Orca on #287, this one and the next: what a late failure left behind for the next episode.
+  it("still warns about the next episode's payment after a late failure to the same recipient", async () => {
+    const host = (guid: string, d: string) => ep(guid, { value: [{ name: "Host", type: "node", address: "02" + d.repeat(64), split: 100 }] });
+    let land: () => void = () => {};
+    wallet.hold = new Promise((resolve) => { land = resolve; });
+    wallet.fail = true;
+    await start(host("a", "a"));
+    await minutes(5);
+    await start(host("b", "b"));
+    await act(async () => { land(); await vi.advanceTimersByTimeAsync(10); });
+    act(() => { useToastStore.setState({ toasts: [] }); });
+    await minutes(5);
+    expect(wallet.paid).toEqual(["a:50", "b:50"]);
+    expect(useToastStore.getState().toasts.map((t) => t.message)).toEqual(["Couldn't pay Host: Insufficient balance. Streaming goes on."]);
+  });
+
+  it("says a late boost failure in a toast, not on the next episode's card, and nothing about streaming", async () => {
+    let land: () => void = () => {};
+    wallet.hold = new Promise((resolve) => { land = resolve; });
+    wallet.fail = true;
+    await start(a);
+    const ui = within(document.body);
+    await act(async () => { ui.getByTitle("Value 4 Value").click(); });
+    await act(async () => { ui.getByRole("button", { name: /boost/i }).click(); });
+    expect(wallet.paid).toHaveLength(1);
+    await start(b);
+    await act(async () => { land(); await vi.advanceTimersByTimeAsync(10); });
+    expect(useV4VStore.getState().lastFailure).toBeNull();
+    expect(useToastStore.getState().toasts.map((t) => t.message)).toEqual(["Couldn't pay a: Insufficient balance."]);
+  });
 });
