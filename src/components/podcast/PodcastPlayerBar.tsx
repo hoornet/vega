@@ -297,7 +297,7 @@ export function PodcastPlayerBar() {
         )}
 
         {/* Title + show */}
-        <div className="min-w-0 w-40">
+        <div className="min-w-0 w-40" title={`${episode.title} · ${episode.showTitle}`}>
           {/* The bar is 56px tall. Three stacked lines only fit at 16 + 20 + 16. */}
           {audioError && <div className="text-caption leading-4 text-danger truncate">{audioError}</div>}
           <div className="text-ui text-text truncate">{episode.title}</div>

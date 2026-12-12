@@ -62,7 +62,9 @@ describe("PodcastPlayerBar in a narrow window", () => {
 
   it("lets the title give way and keeps a seek bar to aim at", () => {
     render(<PodcastPlayerBar />);
-    expect(screen.getByText("Episode").parentElement!.className).not.toContain("shrink-0");
+    const block = screen.getByText("Episode").parentElement!;
+    expect(block.className).not.toContain("shrink-0");
+    expect(block.title).toBe("Episode · Show");
     expect(screen.getByRole("slider", { name: "Position" }).parentElement!.className).toContain("min-w-12");
   });
 });
