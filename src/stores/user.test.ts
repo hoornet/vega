@@ -352,6 +352,30 @@ describe("becoming another account", () => {
     expect(rechallenged).toHaveBeenCalledTimes(2); // when it began, and when it ended
   });
 
+  it("a remote signer is told Vega's name when it is added, not when it is switched back to", async () => {
+    const SIGNER = "3c".repeat(32);
+    const sendRequest = vi.fn();
+    const signer = {
+      secret: "once",
+      rpc: { sendRequest },
+      localSigner: { privateKey: "aa".repeat(32) },
+      on: () => {},
+      off: () => {},
+      blockUntilReady: async () => {
+        signer.rpc.sendRequest(SIGNER, "connect", ["", "once"]);
+        return { pubkey: SIGNER };
+      },
+      toPayload: () => "{}",
+    };
+    const spy = vi.spyOn(NDKNip46Signer, "bunker").mockReturnValueOnce(signer as never);
+    await useUserStore.getState().loginWithRemoteSigner("bunker://link");
+    await useUserStore.getState().switchAccount(SIGNER);
+    spy.mockRestore();
+    const [login, back] = sendRequest.mock.calls.map((call) => call[2]);
+    expect(JSON.parse(login[3]).name).toBe("Vega");
+    expect(back).toEqual(["", "once"]);
+  });
+
   // A reconnect waits for a signer, and for a person when the signer asks one.
   // Whoever was asked for since is who stays, however that wait ends.
   describe("while a remote signer is asking its user", () => {

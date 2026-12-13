@@ -129,7 +129,8 @@ const CLIENT_METADATA = JSON.stringify({ name: "Vega", url: "https://veganostr.c
  * stored app by its secret: an empty one is any app that has none.
  *
  * **Not on a reconnect.** The signer already knows this client, and Amber takes the name from every
- * `connect`, so it would replace one its user had given the connection.
+ * `connect`, so it would replace one its user had given the connection. The first login does that
+ * once there, to the name typed when the link was made; NIP-46 asks for ours here all the same.
  */
 export async function loginWithTimeout(signer: NDKNip46Signer, options?: ConnectOptions): Promise<NDKUser> {
   const { rpc } = signer;
