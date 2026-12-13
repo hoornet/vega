@@ -187,8 +187,10 @@ export function PodcastPlayerBar() {
   useEffect(() => {
     if (!episode) return;
     const handler = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement).tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement).isContentEditable) return;
+      const target = e.target as HTMLElement;
+      // A slider is an <input> too, and keeps the focus after a click on the seek bar.
+      const slider = target instanceof HTMLInputElement && target.type === "range";
+      if (!slider && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       if (e.code === "Space") {
         e.preventDefault();
         const audio = audioRef.current;
@@ -197,6 +199,8 @@ export function PodcastPlayerBar() {
           audio.play().catch(() => {});
         } else {
           audio.pause();
+          // Said here too: onPause ignores a pause while the player is "loading".
+          pause();
         }
       }
     };
@@ -205,9 +209,13 @@ export function PodcastPlayerBar() {
   }, [episode]);
 
   const handleTimeUpdate = useCallback(() => {
-    if (audioRef.current) {
-      setCurrentTime(audioRef.current.currentTime);
-    }
+    const audio = audioRef.current;
+    if (!audio) return;
+    setCurrentTime(audio.currentTime);
+    // A seek within what is already loaded ends in `seeked`, with no `playing` after it: the player
+    // stayed on "loading", one press did not pause it, and streaming counted no listening time.
+    const audible = !audio.paused && !audio.seeking && audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
+    if (audible && usePodcastStore.getState().playbackState === "loading") setPlaybackState("playing");
   }, []);
 
   const handleLoadedMetadata = useCallback(() => {
@@ -297,7 +305,7 @@ export function PodcastPlayerBar() {
         )}
 
         {/* Title + show */}
-        <div className="min-w-0 w-40" title={`${episode.title} · ${episode.showTitle}`}>
+        <div className="min-w-0 w-40" title={[episode.title, episode.showTitle].filter(Boolean).join(" · ")}>
           {/* The bar is 56px tall. Three stacked lines only fit at 16 + 20 + 16. */}
           {audioError && <div className="text-caption leading-4 text-danger truncate">{audioError}</div>}
           <div className="text-ui text-text truncate">{episode.title}</div>
