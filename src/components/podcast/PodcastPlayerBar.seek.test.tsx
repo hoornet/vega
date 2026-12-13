@@ -51,6 +51,23 @@ describe("PodcastPlayerBar: after a seek", () => {
     expect(screen.getByTitle("Play")).toBeTruthy();
   });
 
+  // Clicking a slider leaves the focus on it, and a slider is an <input>.
+  it.each(["Position", "Volume"])("is paused by the space bar with the focus on the %s slider", (name) => {
+    const slider = screen.getByRole("slider", { name });
+    slider.focus();
+    fireEvent.keyDown(slider, { code: "Space" });
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    expect(state()).toBe("paused");
+  });
+
+  it("leaves the space bar to a text field", () => {
+    const field = document.body.appendChild(document.createElement("input"));
+    const notPrevented = fireEvent.keyDown(field, { code: "Space" });
+    field.remove();
+    expect(notPrevented).toBe(true);
+    expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["still seeking", { seeking: true }],
     ["out of data", { readyState: 2 }],

@@ -187,8 +187,10 @@ export function PodcastPlayerBar() {
   useEffect(() => {
     if (!episode) return;
     const handler = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement).tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement).isContentEditable) return;
+      const target = e.target as HTMLElement;
+      // A slider is an <input> too, and keeps the focus after a click on the seek bar.
+      const slider = target instanceof HTMLInputElement && target.type === "range";
+      if (!slider && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       if (e.code === "Space") {
         e.preventDefault();
         const audio = audioRef.current;
