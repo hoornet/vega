@@ -5,7 +5,7 @@
 // of Event. Received an instance of Event".
 import { describe, it, expect } from "vitest";
 import NDK, { NDKNip46Signer } from "@nostr-dev-kit/ndk";
-import { acceptSecretEchoAsAck, connectWithTimeout, reconnectWithTimeout } from "./nip46";
+import { acceptSecretEchoAsAck, connectWithTimeout, loginWithTimeout, reconnectWithTimeout } from "./nip46";
 
 // Avoids a dev-dependency on @types/node just for two env lookups.
 declare const process: { env: Record<string, string | undefined> };
@@ -40,7 +40,7 @@ describe.skipIf(!BUNKER_URI)("NIP-46 against a secret-echoing bunker", () => {
     // --- login, exactly as loginWithRemoteSigner does ---
     const signer = NDKNip46Signer.bunker(await freshNdk(), BUNKER_URI!);
     acceptSecretEchoAsAck(signer);
-    const user = await connectWithTimeout(signer, { timeoutMs: 15000 });
+    const user = await loginWithTimeout(signer, { timeoutMs: 15000 });
     expect(user.pubkey).toMatch(/^[0-9a-f]{64}$/);
 
     const payload = signer.toPayload();

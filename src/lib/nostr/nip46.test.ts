@@ -1,7 +1,8 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import type { NDKNip46Signer } from "@nostr-dev-kit/ndk";
+import NDK, { NDKNip46Signer, NDKNostrRpc } from "@nostr-dev-kit/ndk";
 import {
   connectWithTimeout,
+  loginWithTimeout,
   reconnectWithTimeout,
   NIP46_APPROVAL_TIMEOUT_MS,
   acceptSecretEchoAsAck,
@@ -364,5 +365,72 @@ describe("reconnectWithTimeout", () => {
     const { signer, sent } = reconnecting(undefined, ["Not authorized"]);
     await expect(reconnectWithTimeout(signer)).rejects.toBe("Not authorized");
     expect(sent).toEqual([undefined]);
+  });
+});
+
+// Real NDK up to the request it would publish: an upgrade that builds `connect`
+// elsewhere fails here, not as "Unknown" on someone's signer.
+describe("Vega's name in `connect`", () => {
+  const BUNKER = "ab".repeat(32);
+  let sent: Array<{ method: string; params: string[] }>;
+  let answer: (connects: number) => { result: string; error?: string } | null;
+
+  beforeEach(() => {
+    sent = [];
+    answer = () => ({ result: "ack" });
+    vi.spyOn(NDKNostrRpc.prototype, "subscribe").mockResolvedValue({ stop() {} } as never);
+    vi.spyOn(NDKNostrRpc.prototype, "sendRequest").mockImplementation((_to, method, params = [], _kind, cb) => {
+      sent.push({ method, params });
+      const connects = sent.filter((r) => r.method === "connect").length;
+      const response =
+        method === "connect" ? answer(connects) : { result: method === "get_public_key" ? BUNKER : "null" };
+      if (response) cb?.(response as never);
+      return new Promise(() => {});
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const link = (secret?: string) =>
+    NDKNip46Signer.bunker(
+      new NDK({ enableOutboxModel: false }),
+      `bunker://${BUNKER}?relay=wss%3A%2F%2Frelay.example${secret ? `&secret=${secret}` : ""}`,
+    );
+  const connects = () => sent.filter((r) => r.method === "connect").map((r) => r.params);
+  const about = JSON.stringify({ name: "Vega", url: "https://veganostr.com" });
+
+  it("is in the fourth place on a login, with no permissions asked for", async () => {
+    await loginWithTimeout(link("once"));
+    expect(connects()).toEqual([["", "once", "", about]]);
+    // Nothing else is touched.
+    expect(sent.filter((r) => r.method !== "connect").every((r) => r.params.length === 0)).toBe(true);
+  });
+
+  it("is left out when the link has no secret: Amber reads an empty one as any app without", async () => {
+    await loginWithTimeout(link());
+    expect(connects()).toEqual([[""]]);
+  });
+
+  it("is sent again with a login that went unanswered", async () => {
+    answer = (n) => (n === 1 ? null : { result: "ack" });
+    await loginWithTimeout(link("once"), { timeoutMs: 20 });
+    expect(connects()).toEqual([["", "once", "", about], ["", "once", "", about]]);
+  });
+
+  it("is not sent on a reconnect, where Amber would put it over a name its user chose", async () => {
+    const signer = link("once");
+    await loginWithTimeout(signer);
+    sent = [];
+    await reconnectWithTimeout(signer);
+    expect(connects()).toEqual([[BUNKER, "once"]]);
+  });
+
+  it("is not left on a signer whose login failed", async () => {
+    const signer = link("once");
+    answer = () => ({ result: "error", error: "Unknown client" });
+    await expect(loginWithTimeout(signer)).rejects.toBe("Unknown client");
+    sent = [];
+    answer = () => ({ result: "ack" });
+    await connectWithTimeout(signer);
+    expect(connects()).toEqual([["", "once"]]);
   });
 });
