@@ -1,6 +1,5 @@
-import { fetchWithProxy as fetch } from "./proxy";
 import { getNDK, nip98PostAuth } from "./nostr";
-import { uploadToBlossom, signedInTime, plainAddress, NotSignedError, REDIRECTS } from "./blossom";
+import { uploadToBlossom, sendFile, signedInTime, plainAddress, NotSignedError, REDIRECTS } from "./blossom";
 import { shortJson } from "./shortJson";
 import { currentAccount, stillAccount } from "./currentAccount";
 import { serversForUpload, stillListed, builtInMayTake } from "../stores/mediaServers";
@@ -175,7 +174,7 @@ async function uploadToBuiltIn(service: UploadService, bytes: Uint8Array<ArrayBu
   if (account && getNDK().signer) headers["Authorization"] = await signedInTime(nip98PostAuth(account, service.url, body));
   mayStill();
 
-  const resp = await fetch(service.url, { method: "POST", body, headers, maxRedirections: 0 });
+  const resp = await sendFile(service.url, { method: "POST", body, headers });
   if (resp.status >= 300 && resp.status < 400) throw new Error(REDIRECTS);
   if (!resp.ok) throw new Error(`it answered with an error (${resp.status})`);
 

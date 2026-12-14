@@ -48,11 +48,11 @@ export function MediaServersSection() {
     setChecking(true);
     try { await loadServers(account); } finally { setChecking(false); }
   };
-  // Opened while the list is not known: perhaps a relay is up by now.
+  // Asked for each time this opens: another app may have changed the list since. Not while the first read is still on its way.
   useEffect(() => {
     if (!pubkey) return;
     const s = useMediaServersStore.getState();
-    if (s.listFor !== pubkey || (s.listOutcome !== "answered" && s.listOutcome !== "pending")) void check(pubkey);
+    if (s.listFor !== pubkey || s.listOutcome !== "pending") void check(pubkey);
   }, [pubkey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!pubkey || listFor !== pubkey) return null;

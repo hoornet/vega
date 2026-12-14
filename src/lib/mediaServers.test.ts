@@ -129,3 +129,13 @@ describe("parseServerChanges", () => {
     }
   });
 });
+
+// An address with a port is fine to type, and the HTTP plugin has to be allowed to go there. Its scope is a URL
+// pattern, and one that names no port ("https://**") means port 443 only. No test that replaces the plugin sees it.
+it("can be on any port, for the plugin that uploads too", async () => {
+  const fsModule = "node:fs";
+  const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as { readFileSync(path: string, encoding: string): string };
+  const { permissions } = JSON.parse(readFileSync("src-tauri/capabilities/default.json", "utf8")) as { permissions: (string | { identifier: string; allow?: { url?: string }[] })[] };
+  const http = permissions.flatMap((p) => (typeof p !== "string" && p.identifier.startsWith("http:") ? p.allow ?? [] : []));
+  expect(http.map((a) => a.url)).toContain("https://*:*");
+});

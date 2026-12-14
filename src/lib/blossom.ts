@@ -11,8 +11,10 @@ import type { MediaServer } from "./mediaServers";
 // followed, because it would hand the file to a host the user did not pick.
 // What the server answers is checked before its address goes into a note.
 
-/** A server that does not answer must not hold the compose box for minutes. Only the connection: the upload itself takes what it takes. */
+/** A server that cannot be connected to must not hold the compose box for minutes. */
 const CONNECT_TIMEOUT_MS = 15_000;
+/** One that takes the connection and then says nothing is given up as well: after a minute, and the time the file takes on a very slow line (25 KB a second). */
+const sendingLimit = (bytes: number) => 60_000 + bytes / 25;
 /** A remote signer may be waiting for someone to approve on their phone. */
 const SIGN_TIMEOUT_MS = 120_000;
 /** A server's own words, in a sentence of ours. */
@@ -72,6 +74,22 @@ export function blobAddress(answered: unknown, server: MediaServer, sha256: stri
   return url.href;
 }
 
+/** A server that took the connection, and perhaps the file, and did not answer. */
+class NoAnswerError extends Error {}
+
+/** Send a file to the address named: to no other, and not for ever. */
+export async function sendFile(url: string, init: { method: "PUT" | "POST"; headers: Record<string, string>; body: Uint8Array<ArrayBuffer> }): Promise<Response> {
+  const given = new AbortController();
+  const clock = setTimeout(() => given.abort(), sendingLimit(init.body.length));
+  try {
+    return await fetchWithProxy(url, { ...init, maxRedirections: 0, connectTimeout: CONNECT_TIMEOUT_MS, signal: given.signal });
+  } catch (err) {
+    throw given.signal.aborted ? new NoAnswerError("it did not answer in time") : err;
+  } finally {
+    clearTimeout(clock);
+  }
+}
+
 async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -107,14 +125,13 @@ export async function uploadToBlossom(account: string, server: MediaServer, byte
 
   let resp: Response;
   try {
-    resp = await fetchWithProxy(`${server.url}/upload`, {
+    resp = await sendFile(`${server.url}/upload`, {
       method: "PUT",
       body: bytes,
       headers: { Authorization: authorization, "Content-Type": mimeType, "X-SHA-256": sha256 },
-      maxRedirections: 0,
-      connectTimeout: CONNECT_TIMEOUT_MS,
     });
   } catch (err) {
+    if (err instanceof NoAnswerError) throw err;
     // "error sending request for url (…)" is all the plugin says of most failures to connect: the address again, and no reason.
     const said = (err instanceof Error ? err.message : String(err)).replace(/^error sending request( for url \(\S*\))?/, "").trim();
     throw new Error(`it could not be reached${said ? ` (${clipText(said, MAX_REASON)})` : ""}`);

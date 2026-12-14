@@ -396,6 +396,26 @@ describe("where a file may go", () => {
     expect(back).toHaveBeenCalledWith([B, A]);
   });
 
+  // Another app can change the list while Vega runs, and nothing tells Vega.
+  it("is asked for again when the last answer is more than a minute old", async () => {
+    await signIn("me");
+    await vi.advanceTimersByTimeAsync(59_000);
+    vi.mocked(fetchReplaceableList).mockClear();
+    expect(await own()).toEqual([]);
+    expect(fetchReplaceableList).not.toHaveBeenCalled();
+    relaysHold(servers(A), now());
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await own()).toEqual([A]);
+    expect(builtInMayTake("me", false)).toBe(false);
+    // The next picture of the same note does not ask once more, and no answer later on is not "no servers".
+    expect(await own()).toEqual([A]);
+    expect(fetchReplaceableList).toHaveBeenCalledTimes(1);
+    nobodyAnswers();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(await own()).toEqual([A]);
+    expect(fetchReplaceableList).toHaveBeenCalledTimes(2);
+  });
+
   it("is nothing when no relay answered, and asks them again the next time", async () => {
     nobodyAnswers();
     await signIn("me");

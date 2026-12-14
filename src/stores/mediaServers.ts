@@ -74,8 +74,10 @@ const NOT_READ = "Your media servers are changed on this computer, but the list 
 const revisions = new Map<string, number>();
 /** Accounts with no list known here for which some relay answered that it has none, and another never answered. */
 const partlyAnswered = new Set<string>();
-/** Each account's latest read of this session, under way or done. */
-const reads = new Map<string, Promise<void>>();
+/** Each account's latest read of this session, under way or done, and when it began. */
+const reads = new Map<string, { at: number; done: Promise<void> }>();
+/** How long a read is good for when a file is attached. Another app can change the list while Vega runs, and nothing tells Vega. */
+const READ_GOOD_FOR_MS = 60_000;
 /** A signer that never answers must not hold up every later change. Long enough for someone to approve on a phone. */
 const PUBLISH_LIMIT_MS = 120_000;
 /** A list signed this many seconds before it was out went through someone's hands, and another app may have published one since. */
@@ -206,7 +208,7 @@ function schedulePublish(pubkey: string): void {
 /** Read the list, then send out what an earlier session could not. Settles with the reading. */
 async function readList(pubkey: string): Promise<ListResult | null> {
   const reading = askRelays(pubkey);
-  reads.set(pubkey, reading.then(() => {}));
+  reads.set(pubkey, { at: Date.now(), done: reading.then(() => {}) });
   const answer = await reading;
   publishInTurn(pubkey, "start");
   return answer;
@@ -270,8 +272,9 @@ export const useMediaServersStore = create<MediaServersState>((set) => {
  * The account's own servers for a file attached now, in the order to try
  * them. Someone who has servers of their own does not expect a file at a
  * service they never chose, so "has none" has to be known before the built-in
- * services are used: the list is waited for, and when no relay at all
- * answered this rejects, and nothing is uploaded. One relay that never
+ * services are used: the list is waited for, read again when the last read is
+ * more than a minute old, and when no relay at all has ever answered this
+ * rejects, and nothing is uploaded. One relay that never
  * answers does not stop an upload when another said there is no list, or
  * everyone with a silent relay in their list could not post a picture.
  */
@@ -279,9 +282,10 @@ export async function serversForUpload(pubkey: string | null): Promise<MediaServ
   if (!pubkey) return []; // signed out: nobody's list to ask for
   const known = () => serversOf(pubkey).length > 0 || loadBase(pubkey) !== null || partlyAnswered.has(pubkey);
   const { loadServers } = useMediaServersStore.getState();
-  const started = reads.get(pubkey);
-  await (started ?? loadServers(pubkey));
-  if (started && !known()) await loadServers(pubkey); // the first try got no answer; perhaps a relay is up by now
+  const last = reads.get(pubkey);
+  const recent = last !== undefined && Date.now() - last.at < READ_GOOD_FOR_MS;
+  await (recent ? last.done : loadServers(pubkey));
+  if (recent && !known()) await loadServers(pubkey); // that one got no answer; perhaps a relay is up by now
   if (known() || builtInAllowed(pubkey)) return serversOf(pubkey);
   throw new Error("Nothing was uploaded: none of your relays answered, so Vega could not check whether you have a media server of your own. Try again once a relay is connected.");
 }

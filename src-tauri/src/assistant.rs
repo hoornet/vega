@@ -11,7 +11,7 @@
 //!   base URL, and a request for another address gets no key. Otherwise a script that got into
 //!   the webview could name its own server and have the key sent there.
 //! - **A local model is reached without widening the webview's reach.** plugin-http allows
-//!   `https://**` only; Ollama listens on `http://localhost`. Rust reaches the one configured
+//!   `https://` only; Ollama listens on `http://localhost`. Rust reaches the one configured
 //!   address, through the user's proxy unless the address is on this computer.
 
 use serde::{Deserialize, Serialize};

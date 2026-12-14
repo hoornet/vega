@@ -33,7 +33,7 @@ const hash = await sha256(file);
 
 interface Request { method?: string; url?: string; headers: Record<string, string | undefined>; body: Uint8Array<ArrayBuffer> }
 let requests: Request[] = [];
-let answer: (r: Request) => { status: number; headers?: Record<string, string>; body?: unknown; endless?: boolean };
+let answer: (r: Request) => { status: number; headers?: Record<string, string>; body?: unknown; endless?: boolean; silent?: boolean };
 /** Bytes written to an answer that has no end, until the other side hangs up. */
 let poured = 0;
 let hungUp: Promise<void>;
@@ -75,6 +75,7 @@ beforeAll(async () => {
       const r = { method: req.method, url: req.url, headers: req.headers, body: new Uint8Array(body) };
       requests.push(r);
       const a = answer(r);
+      if (a.silent) { hungUp = new Promise((resolve) => res.on("close", () => resolve())); return; }
       res.writeHead(a.status, a.headers);
       if (a.endless) {
         let open = true;
@@ -169,6 +170,18 @@ describe("uploadToBlossom", () => {
     broken.with = "url not allowed on the configured scope: https://x";
     await expect(uploadToBlossom(me, server, file, "cat.png", "image/png")).rejects.toThrow("it could not be reached (url not allowed on the configured scope: https://x)");
     broken.with = null;
+  });
+
+  it("hangs up on a server that takes the file and never answers", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      answer = () => ({ status: 200, silent: true });
+      const done = expect(uploadToBlossom(me, server, file, "cat.png", "image/png")).rejects.toThrow(/^it did not answer in time$/);
+      await vi.waitUntil(() => requests.length === 1);
+      vi.advanceTimersByTime(61_000);
+      await done;
+      await hungUp;
+    } finally { vi.useRealTimers(); }
   });
 
   it("hangs up on an answer that does not end", async () => {

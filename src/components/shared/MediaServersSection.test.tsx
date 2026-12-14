@@ -141,6 +141,14 @@ describe("Media uploads in Settings", () => {
     expect(screen.queryByText(/may be missing/)).toBeNull();
   });
 
+  it("asks for the list each time it opens: another app may have changed it since", async () => {
+    await open();
+    cleanup();
+    relaysHold(A);
+    await act(async () => { render(<MediaServersSection />); });
+    expect(rows()).toHaveLength(1);
+  });
+
   it("only shows the list to an account that cannot sign", async () => {
     account.canSign = false;
     relaysHold(A, B);

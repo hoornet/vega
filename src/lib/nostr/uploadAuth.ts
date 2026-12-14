@@ -34,10 +34,11 @@ async function signed(account: string, kind: number, created_at: number, content
  * for another file or anywhere else.
  *
  * BUD-11 asks for URL-safe base64 without padding. Servers written before it
- * read the ordinary alphabet, and some insist on the padding. The event is
- * plain ASCII with none of the few characters the two alphabets write
- * differently, so spaces after the JSON, up to a multiple of three bytes, make
- * one text that is right in both.
+ * read the ordinary alphabet, and some insist on the padding. Of plain ASCII
+ * only `>`, `?` and `~` can come out as one of the characters the two
+ * alphabets write differently, and the event has none of them. Spaces after
+ * the JSON, up to a multiple of three bytes, then make one text that is right
+ * in both.
  */
 export async function blossomUploadAuth(account: string, host: string, sha256: string): Promise<string> {
   const at = now();

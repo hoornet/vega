@@ -197,6 +197,22 @@ describe("a built-in service", () => {
     expect(http).not.toHaveBeenCalled();
   });
 
+  it("is given up when it takes the connection and never answers, and the next one is asked", async () => {
+    vi.useFakeTimers();
+    try {
+      http.mockImplementationOnce((_: string, init: { signal: AbortSignal }) => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(new Error("Request cancelled")))))
+        .mockImplementationOnce(async () => answersWith("https://files.sovbit.host/x.png"));
+      const done = uploadBytes(bytes, "x.png", "image/png");
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(http).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await done).toBe("https://files.sovbit.host/x.png");
+      // A large file on a slow line is given the time it takes.
+      http.mockReset().mockImplementation(async (_: string, init: { signal: AbortSignal }) => { await vi.advanceTimersByTimeAsync(250_000); return init.signal.aborted ? failsWith(500) : answersWith("https://nostr.build/x.mp4"); });
+      expect(await uploadBytes(new Uint8Array(5_000_000), "x.mp4", "video/mp4")).toBe("https://nostr.build/x.mp4");
+    } finally { vi.useRealTimers(); }
+  });
+
   it("is not followed to another address", async () => {
     http.mockImplementation(async () => new Response(null, { status: 307, headers: { Location: "https://evil.example/" } }));
     await expect(uploadBytes(bytes, "x.png", "image/png")).rejects.toThrow(/nostr\.build: it redirects uploads to another address/);
