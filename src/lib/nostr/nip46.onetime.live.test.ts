@@ -3,7 +3,7 @@
 // node, not jsdom: see nip46.live.test.ts.
 import { describe, it, expect } from "vitest";
 import NDK, { NDKNip46Signer, NDKNostrRpc, NDKPrivateKeySigner, type NDKRpcRequest } from "@nostr-dev-kit/ndk";
-import { acceptSecretEchoAsAck, connectWithTimeout, reconnectWithTimeout } from "./nip46";
+import { acceptSecretEchoAsAck, connectWithTimeout, loginWithTimeout, reconnectWithTimeout } from "./nip46";
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -64,7 +64,7 @@ async function oneTimeBunker({ approvalMs, spent }: { approvalMs: number; spent:
 async function login(uri: string, timeoutMs?: number) {
   const signer = NDKNip46Signer.bunker(await freshNdk(), uri);
   acceptSecretEchoAsAck(signer);
-  await connectWithTimeout(signer, { timeoutMs });
+  await loginWithTimeout(signer, { timeoutMs });
   return signer;
 }
 
@@ -80,6 +80,7 @@ describe.skipIf(!RELAY)("NIP-46 with a one-time secret", () => {
       const bunker = await oneTimeBunker({ approvalMs: 100, spent });
       const signer = await login(bunker.uri);
       const payload = signer.toPayload();
+      expect(JSON.parse(bunker.connects[0][3]).name).toBe("Vega");
 
       // What Vega up to v0.16.4 did at every start.
       const before = await restarted(payload);
@@ -88,6 +89,7 @@ describe.skipIf(!RELAY)("NIP-46 with a one-time secret", () => {
       const after = await restarted(payload);
       expect((await reconnectWithTimeout(after, { timeoutMs: 3000 })).pubkey).toBe(bunker.pubkey);
       expect(bunker.connects[bunker.connects.length - 1][1]).toBeUndefined();
+      expect(bunker.connects.slice(1).some((params) => params.length > 2)).toBe(false);
 
       // The same session, switching back to the account.
       expect((await reconnectWithTimeout(signer, { timeoutMs: 3000 })).pubkey).toBe(bunker.pubkey);

@@ -12,9 +12,9 @@ import {
 } from "../lib/contacts";
 import {
   acceptSecretEchoAsAck,
-  connectWithTimeout,
   explainBunkerConnectError,
   forgetPendingClientKey,
+  loginWithTimeout,
   pendingClientKeyFor,
   reconnectWithTimeout,
   rememberPendingClientKey,
@@ -726,7 +726,7 @@ export const useUserStore = create<UserState>((set, get) => ({
       rememberPendingClientKey(uri, signer.localSigner.privateKey);
       acceptSecretEchoAsAck(signer);
 
-      const user = await withApprovalNotice((onApproval) => connectWithTimeout(signer, { onApproval }));
+      const user = await withApprovalNotice((onApproval) => loginWithTimeout(signer, { onApproval }));
       const pubkey = user.pubkey;
       const npub = nip19.npubEncode(pubkey);
 

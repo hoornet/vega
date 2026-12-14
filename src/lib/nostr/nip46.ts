@@ -114,6 +114,39 @@ export function connectWithTimeout(
   return attempt(1);
 }
 
+/** What a signer shows its user about Vega. No `image`: the signer, or its user's browser, would fetch it from us. */
+const CLIENT_METADATA = JSON.stringify({ name: "Vega", url: "https://veganostr.com" });
+
+/**
+ * The first login with a bunker:// link: `connectWithTimeout`, with Vega's name in the request.
+ *
+ * The link says nothing about the client, so without it the signer asks its user to approve
+ * "Unknown" (#257). NIP-46 puts it fourth in `connect`, after the secret and the permissions, which
+ * are empty when none are asked for. NDK 3.0.3 sends only the first two, so the request is completed
+ * on its way out.
+ *
+ * **Not for a link without a secret.** The second field would have to be empty, and Amber finds a
+ * stored app by its secret: an empty one is any app that has none.
+ *
+ * **Not on a reconnect.** The signer already knows this client, and Amber takes the name from every
+ * `connect`, so it would replace one its user had given the connection. The first login does that
+ * once there, to the name typed when the link was made; NIP-46 asks for ours here all the same.
+ */
+export async function loginWithTimeout(signer: NDKNip46Signer, options?: ConnectOptions): Promise<NDKUser> {
+  const { rpc } = signer;
+  const sendRequest = rpc.sendRequest;
+  rpc.sendRequest = (remotePubkey, method, params = [], kind, cb) => {
+    const [target, secret, perms = ""] = params;
+    const sent = method === "connect" && secret ? [target, secret, perms, CLIENT_METADATA] : params;
+    return sendRequest.call(rpc, remotePubkey, method, sent, kind, cb);
+  };
+  try {
+    return await connectWithTimeout(signer, options);
+  } finally {
+    rpc.sendRequest = sendRequest;
+  }
+}
+
 /**
  * Connect again to a signer that already knows this client: at startup, and on
  * switching back to its account.
