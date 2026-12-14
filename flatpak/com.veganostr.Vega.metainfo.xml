@@ -71,6 +71,11 @@
   </branding>
 
   <releases>
+    <release version="0.17.2" date="2026-12-14">
+      <description>
+        <p>Podcast streaming shows a countdown to its next payment, waits while the episode is paused, pays only the episode you are playing, and keeps to the per-episode cap and weekly budget. History is kept as each payment goes out and includes boosts. Crafted data can no longer crash Vega through its built-in relay, and update checks, uploads and the assistant now offer a post-quantum key exchange.</p>
+      </description>
+    </release>
     <release version="0.17.1" date="2026-12-06">
       <description>
         <p>Global and Trending no longer fill with base64 posts and apps' encrypted messages, while Following shows your follows' notes as before. Notes that start with a bracketed label, such as [Thread], are shown again.</p>

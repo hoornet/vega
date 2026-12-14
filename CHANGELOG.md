@@ -2,6 +2,33 @@
 
 > Note: entries for v0.12.10 through v0.13.1 live in the [GitHub Releases](https://github.com/hoornet/vega/releases) notes; this file resumes at v0.13.2. The release notes on GitHub are the richer record — this file is the summary.
 
+## v0.17.2 — Streaming that keeps to your limits (2026-12-14)
+
+### Added
+- **A countdown to the next streaming payment**, the time left in the player bar ("paused" while the episode is), and in its popover and on Value 4 Value also the sats, and whether a limit makes it the last one (#276).
+
+### Changed
+- **Post-quantum key exchange**: aws-lc-rs is rustls's process-wide provider, installed before anything connects, so the updater, the assistant and plugin-http offer `X25519MLKEM768` first and fall back to classical groups. The webview's connections, relays and the wallet among them, are not affected (#274).
+
+### Fixed
+- Streaming holds its clock while the player is paused; it ran on and went on paying (#276).
+- Playing another episode, or audio from a note, ends the stream; it ran on and paid the first episode's recipients while the next one played. Auto-stream starts the next one's, also after a limit stopped the one before (#287).
+- A round pays at most what the per-episode cap and the weekly budget leave; they were only checked before a round, which then went out in full. Streaming stops as soon as nothing is left, with the reason under the switch, which reads off (it stayed on) (#276).
+- The per-episode cap counts every session of the episode in History; switching streaming off and on started it again. The weekly budget counts the episode playing and boosts, but does not hold a boost back. The "This episode" bar shows every session too (#276).
+- A streaming round never pays more than its sats: they go one at a time to the recipient owed the most, and what a share is still owed carries to the next round. Shares were rounded one by one, at least 1 sat each, so nine equal recipients took 27 of 25 sats. Boosts still round that way (#276).
+- Minutes listened while a round is being paid are counted; they were dropped (#276).
+- History is written as each payment lands, one entry per session, and a boost is an entry of its own. It was written only when streaming was switched off, stopped by a limit or an audio error, or next started, so quitting could lose a session; boosts never were. The total on Value 4 Value no longer counts a finished session twice until Vega is restarted (#276).
+- The player bar keeps a seek bar in a narrow window; it shrank to nothing and the episode's length ran into the speed button. The title gives way first (#288).
+- On Linux, seeking in a playing episode left the play button on "…", and the first press did not pause (#289).
+- The space bar pauses and plays right after a click on the seek or volume slider; it did nothing there (#289).
+- serde_json 1.0.157 (RUSTSEC-2026-0650): crafted JSON could overflow the stack and end the process, reachable through the built-in relay on 127.0.0.1 and the replies of a model server set for the assistant (#278).
+
+### Maintenance
+- Tauri 2.13.0 with plugin-dialog 2.9, plugin-fs 2.8 and plugin-http 2.10; Linux on gtk 0.19, glib 0.22 and webkit2gtk 3, which ends the `glib` 0.18 and `proc-macro-error` advisories. Building needs Rust 1.94 (#286).
+- rustls 0.23.48, sha2 0.11.3, marked 18.4.0, lucide-react 1.88.0, react-virtual 3.14.32, pin-project-lite 0.2.19, bumpalo 3.20.4, setup-node 7.2.0 (#263, #277, #279, #281, #283, #284, #285).
+- `test.yml` gains a `rust-windows` job and runs the private-information check over every tracked file (#274, #275).
+- CLAUDE.md keeps the core; every other topic is a rule in `.claude/rules/` (#275).
+
 ## v0.17.1 — A cleaner Global and Trending feed (2026-12-06)
 
 ### Fixed
