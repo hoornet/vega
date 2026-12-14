@@ -32,6 +32,7 @@ import { useNotificationsStore } from "./notifications";
 import { useFeedStore } from "./feed";
 import { usePodcastStore } from "./podcast";
 import { useBackupStore } from "./backup";
+import { useMediaServersStore } from "./mediaServers";
 import { endFirstRun } from "./firstRun";
 import { startNotificationPoller, stopNotificationPoller } from "../lib/notificationPoller";
 import { dbLoadProfile } from "../lib/db";
@@ -941,6 +942,7 @@ export const useUserStore = create<UserState>((set, get) => ({
     _unsaved.delete(pubkey);
     useToastStore.getState().removeByKey(keychainToast(pubkey));
     usePodcastStore.getState().forgetAccount(pubkey);
+    useMediaServersStore.getState().forgetAccount(pubkey);
     // And its wallet connection, which can spend money: it stayed in localStorage,
     // and the Settings page still said "connected" beside the words that the key was deleted.
     useLightningStore.getState().forgetAccount(pubkey, get().pubkey === pubkey);
@@ -1171,6 +1173,7 @@ useUserStore.subscribe((state, previous) => {
   if (state.pubkey === previous.pubkey) return;
   setCurrentAccount(state.pubkey);
   useToastStore.getState().dropAccountToasts();
+  useMediaServersStore.getState().accountChanged(state.pubkey);
 });
 
 /**

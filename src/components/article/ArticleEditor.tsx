@@ -9,7 +9,8 @@ import { useDraftStore, isEmptyDraft, type ArticleDraft, type DraftFields } from
 import { LoginModal } from "../shared/LoginModal";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readFile } from "@tauri-apps/plugin-fs";
-import { uploadBytes, uploadImage } from "../../lib/upload";
+import { uploadBytes, uploadImage, uploadProblem } from "../../lib/upload";
+import { currentAccount } from "../../lib/currentAccount";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ViewHeader } from "../shared/ViewHeader";
 import { Button } from "../shared/Button";
@@ -238,11 +239,12 @@ function DraftEditor({ draft, onDrafts }: { draft: ArticleDraft | null; onDrafts
     setUploading(true);
     setError(null);
     try { insertImage(await uploadImage(file)); }
-    catch (err) { setError(`Image upload failed: ${err}`); }
+    catch (err) { setError(uploadProblem(err)); }
     finally { setUploading(false); }
   };
 
   const handleCoverImagePick = async () => {
+    const account = currentAccount(); // before the picker: another one can be signed in when it closes
     try {
       const selected = await open({ multiple: false, filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "gif", "webp"] }] });
       if (!selected) return;
@@ -254,12 +256,12 @@ function DraftEditor({ draft, onDrafts }: { draft: ArticleDraft | null; onDrafts
         const fileName = filePath.split(/[\\/]/).pop() || "cover.jpg";
         const ext = fileName.split(".").pop()?.toLowerCase() || "jpg";
         const mime: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp" };
-        setField("image")(await uploadBytes(new Uint8Array(bytes), fileName, mime[ext] || "image/jpeg"));
+        setField("image")(await uploadBytes(new Uint8Array(bytes), fileName, mime[ext] || "image/jpeg", account));
       } finally {
         setUploading(false);
       }
     } catch (err) {
-      setError(`Cover upload failed: ${err}`);
+      setError(uploadProblem(err));
     }
   };
 

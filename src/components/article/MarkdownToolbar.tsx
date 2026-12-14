@@ -2,7 +2,8 @@ import type { KeyboardEvent, RefObject } from "react";
 import { Bold, Italic, Heading2, Link2, Image, Quote, Code, List } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readFile } from "@tauri-apps/plugin-fs";
-import { uploadBytes } from "../../lib/upload";
+import { uploadBytes, uploadProblem } from "../../lib/upload";
+import { currentAccount } from "../../lib/currentAccount";
 import { Button } from "../shared/Button";
 import { markdownEdit, continueList, applyEdit, type EditAction } from "../../lib/markdownEdit";
 
@@ -53,6 +54,8 @@ export function MarkdownToolbar({ textareaRef, setContent, setUploading, setErro
   };
 
   const handleImageUpload = async () => {
+    // For all the pictures, and before the picker: another account can be signed in when it closes, or between two.
+    const account = currentAccount();
     try {
       const selected = await open({
         multiple: true,
@@ -68,8 +71,8 @@ export function MarkdownToolbar({ textareaRef, setContent, setUploading, setErro
           const bytes = await readFile(filePath);
           const fileName = filePath.split(/[\\/]/).pop() || "image.png";
           const ext = fileName.split(".").pop()?.toLowerCase() || "png";
-          const url = await uploadBytes(new Uint8Array(bytes), fileName, MIME[ext] || "image/png");
-          snippets.push(`![${fileName}](${url})`);
+          const url = await uploadBytes(new Uint8Array(bytes), fileName, MIME[ext] || "image/png", account);
+          snippets.push(`![${fileName.replace(/[[\]\\\r\n]/g, " ")}](${url})`);
         }
         const textarea = textareaRef.current;
         if (textarea && snippets.length > 0) {
@@ -81,7 +84,7 @@ export function MarkdownToolbar({ textareaRef, setContent, setUploading, setErro
         setUploading?.(false);
       }
     } catch (err) {
-      setError?.(`Image upload failed: ${err}`);
+      setError?.(uploadProblem(err));
     }
   };
 

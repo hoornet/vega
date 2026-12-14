@@ -1,5 +1,6 @@
 import NDK, { NDKEvent, NDKFilter, NDKKind, NDKRelay } from "@nostr-dev-kit/ndk";
 import { getNDK, fetchFromRelay, isLocalRelayUrl, publishToNetwork } from "./core";
+import { signerFor } from "./signer";
 import { newerContactList, summarizeContactAnswers, type ContactListResult, type ContactListSnapshot, type RelayContactAnswer } from "../contacts";
 
 // Reading and publishing a replaceable list the user owns (kind 3, 10000,
@@ -80,16 +81,29 @@ export async function fetchReplaceableList(
 /**
  * Publish a list the caller built from the newest known one (`withListChanges`),
  * tags and content complete. Never from a bare array of entries: that shape
- * is what made the wipe possible. False when there is no key to sign with:
- * nothing was published, and nothing failed.
+ * is what made the wipe possible. `pubkey` is whose list it is: signed with
+ * another account's key it would replace that account's own.
+ *
+ * `base` is the list it was built from: the new one is always dated after it.
+ * Relays keep the newest, and of two with one date the one with the lower id,
+ * so a list made by an app on a computer whose clock runs ahead, or made in
+ * this same second, would otherwise stay and the change be gone.
+ *
+ * Gives the date of the published list, which is what a copy kept here has to
+ * carry. A remote signer can take minutes: dated when it came back, the copy
+ * would look newer than a list another app made meanwhile. Null when there is
+ * no key of theirs to sign with: nothing was published, and nothing failed.
  */
-export async function publishReplaceableList(kind: number, tags: string[][], content: string): Promise<boolean> {
-  const instance = getNDK();
-  if (!instance.signer) return false;
-  const event = new NDKEvent(instance);
+export async function publishReplaceableList(kind: number, pubkey: string, base: ContactListSnapshot, tags: string[][]): Promise<number | null> {
+  const signer = await signerFor(pubkey);
+  if (!signer) return null;
+  const event = new NDKEvent(getNDK());
   event.kind = kind as NDKKind;
-  event.content = content;
+  event.content = base.content;
   event.tags = tags;
+  const date = Math.max(Math.floor(Date.now() / 1000), base.createdAt + 1);
+  event.created_at = date;
+  await event.sign(signer);
   await publishToNetwork(event);
-  return true;
+  return date;
 }

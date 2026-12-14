@@ -118,7 +118,7 @@ Vega is shipped through channels that carry our name: the AUR, winget, GitHub re
 **Frontend** (`src/`): React 19 + TypeScript + Vite + Tailwind CSS 4
 
 - `src/App.tsx` — root component; shows `OnboardingFlow` for new users, then view routing via UI store
-- `src/stores/` — Zustand stores per domain, including `feed.ts`, `user.ts`, `ui.ts`, `lightning.ts`, `drafts.ts`, `relayHealth.ts`, `bookmark.ts`, `mute.ts`, `toast.ts`, `notifications.ts`, `podcast.ts`, `v4v.ts`, `wot.ts`, `reposted.ts`, `firstRun.ts`, `backup.ts`, `relayListShare.ts`, `dismissedSuggestions.ts`, `assistant.ts`
+- `src/stores/` — Zustand stores per domain, including `feed.ts`, `user.ts`, `ui.ts`, `lightning.ts`, `drafts.ts`, `relayHealth.ts`, `bookmark.ts`, `mute.ts`, `toast.ts`, `notifications.ts`, `podcast.ts`, `v4v.ts`, `wot.ts`, `reposted.ts`, `firstRun.ts`, `backup.ts`, `relayListShare.ts`, `dismissedSuggestions.ts`, `assistant.ts`, `mediaServers.ts`
 - `src/lib/nostr/` — NDK wrapper split into domain modules (`core.ts`, `notes.ts`, `social.ts`, `articles.ts`, `engagement.ts`, `dms.ts`, `lists.ts` (mute, bookmark and podcast lists; `bookmarks.ts` and `muting.ts` went in #142), `search.ts`, `relays.ts`, `trending.ts`, `vertex.ts`, `authentic.ts`, `fetchTotals.ts`, `links.ts` (what a `nostr:` link names, with its relay hints), `nip46.ts`, `podcasts.ts`, `polls.ts`, `relayAuth.ts`, `relayInfo.ts`, `wot.ts`); barrel `index.ts` re-exports all; all Nostr calls go through here
 - `src/lib/themes.ts` — Color theme definitions (7 themes) and `applyTheme()` utility
 - `src/lib/lightning/` — NWC client (`nwc.ts`); Lightning payment logic
@@ -147,7 +147,7 @@ Vega is shipped through channels that carry our name: the AUR, winget, GitHub re
 - Rust commands must return `Result<T, String>`
 - OS keychain via `keyring` crate — `store_nsec`, `load_nsec`, `delete_nsec` commands
 - SQLite note/profile cache via `rusqlite`
-- File uploads handled entirely in TypeScript with NIP-98 auth (Rust upload_file removed in v0.7.0)
+- File uploads handled entirely in TypeScript (Rust upload_file removed in v0.7.0): to the account's Blossom servers, or the built-in services with NIP-98 auth
 - Future: lightning node integration
 
 ## Key Conventions (from AGENTS.md)
@@ -192,6 +192,7 @@ A new topic gets a rule file of its own, with the files it governs in `paths:`, 
 - **Back keeps your place** (`.claude/rules/kept-views.md`): views kept mounted, scroll restore, the view stack.
 - **View header and tabs** (`.claude/rules/view-header.md`): ViewHeader slots, titles, Back, Tabs.
 - **Names, and the account's own profile** (`.claude/rules/names-profile.md`): nameOf, AvatarInitial, the first name, the own profile read and saved.
+- **Media uploads and Blossom servers** (`.claude/rules/media-servers.md`): where an attached file may go, the kind 10063 list, the upload token, what a server's answer is worth.
 - **What counts as published** (`.claude/rules/publishing.md`): publishToNetwork, the built-in relay's word, the podcast list's record of changes.
 - **Toasts, and saying what happened** (`.claude/rules/toasts.md`): when to raise a toast, keys, actions per account, clocks, screen readers.
 - **Lists: loading, empty, unreachable, failed** (`.claude/rules/list-states.md`): ListState, fetchMark, LoadOutcome, empty states and their next step.

@@ -203,15 +203,15 @@ async function reconcile(pubkey: string, why: "start" | "change" | "retry"): Pro
   const revision = revisions.get(pubkey) ?? 0;
   const tags = withListChanges(base.tags, changes);
   try {
-    const published = await publishReplaceableList(BOOKMARK_KIND, tags, base.content);
+    const published = await publishReplaceableList(BOOKMARK_KIND, pubkey, base, tags);
     if (!stillAccount(pubkey)) return;
     const toasts = useToastStore.getState();
-    if (!published) {
+    if (published === null) {
       if (why === "retry") toasts.addToast(NO_KEY, "error", { key: FAILED });
       return;
     }
     if ((revisions.get(pubkey) ?? 0) === revision) saveChanges(pubkey, noChanges());
-    saveBase(pubkey, { tags, content: base.content, createdAt: Math.floor(Date.now() / 1000) });
+    saveBase(pubkey, { tags, content: base.content, createdAt: published });
     show(pubkey);
     toasts.removeByKey(FAILED);
     if (why === "retry") toasts.addToast("Bookmarks published.", "success");

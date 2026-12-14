@@ -7,6 +7,8 @@ import { useToastStore } from "./toast";
 import { fetchReplaceableList, publishReplaceableList } from "../lib/nostr";
 import { setCurrentAccount } from "../lib/currentAccount";
 
+const now = () => Math.floor(Date.now() / 1000);
+
 const toasts = () => useToastStore.getState().toasts;
 const said = () => toasts().map((t) => [t.type, t.message]);
 const state = () => useBookmarkStore.getState();
@@ -15,12 +17,13 @@ const list = (tags: string[][], content = "", createdAt = 100) => ({ status: "fo
 const relaysHold = (tags: string[][], content = "", createdAt = 100) => vi.mocked(fetchReplaceableList).mockResolvedValue(list(tags, content, createdAt));
 const relaysHoldNone = () => vi.mocked(fetchReplaceableList).mockResolvedValue({ status: "none" });
 const relaysCannotTell = () => vi.mocked(fetchReplaceableList).mockResolvedValue({ status: "unknown" });
-const lastPublished = () => { const calls = vi.mocked(publishReplaceableList).mock.calls; return calls[calls.length - 1]; };
+/** The last list that went out: kind, account, tags, content. */
+const lastPublished = () => { const [kind, pubkey, base, tags] = vi.mocked(publishReplaceableList).mock.calls.slice(-1)[0]; return [kind, pubkey, tags, base.content]; };
 
 beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
-  vi.mocked(publishReplaceableList).mockReset().mockResolvedValue(true);
+  vi.mocked(publishReplaceableList).mockReset().mockImplementation(async () => now());
   relaysHoldNone();
   await vi.advanceTimersByTimeAsync(2000);
   vi.mocked(publishReplaceableList).mockClear();
@@ -76,7 +79,7 @@ describe("fetchBookmarks: how the load ended", () => {
     await state().fetchBookmarks("me");
     expect(state().bookmarkedIds).toEqual(["n1", "old-note"]);
     expect(state().bookmarkedArticleAddrs).toEqual(["30023:pk:old"]);
-    expect(lastPublished()).toEqual([10003, [["e", "n1"], ["e", "old-note"], ["a", "30023:pk:old"]], ""]);
+    expect(lastPublished()).toEqual([10003, "me", [["e", "n1"], ["e", "old-note"], ["a", "30023:pk:old"]], ""]);
   });
 
   it("gives the old computer-wide bookmarks to the first account only, then lets go of them", async () => {
@@ -186,7 +189,7 @@ describe("bookmarking and the relays", () => {
     expect(publishReplaceableList).not.toHaveBeenCalled();
     await published();
     expect(publishReplaceableList).toHaveBeenCalledTimes(1);
-    expect(lastPublished()).toEqual([10003, [["e", "n1"], ["t", "reading"], ["e", "n2"], ["a", "30023:pk:d"]], "private"]);
+    expect(lastPublished()).toEqual([10003, "me", [["e", "n1"], ["t", "reading"], ["e", "n2"], ["a", "30023:pk:d"]], "private"]);
   });
 
   it("publishes nothing while the relays' list is not known, keeps the bookmark here, and says so", async () => {
@@ -200,7 +203,7 @@ describe("bookmarking and the relays", () => {
     useToastStore.setState({ toasts: [] });
     relaysHold([["e", "n1"]]);
     await state().fetchBookmarks("me");
-    expect(lastPublished()).toEqual([10003, [["e", "n1"], ["e", "n2"]], ""]);
+    expect(lastPublished()).toEqual([10003, "me", [["e", "n1"], ["e", "n2"]], ""]);
   });
 
   it("a removal holds here until it goes out, and goes out on the list as the relays hold it", async () => {
@@ -215,7 +218,7 @@ describe("bookmarking and the relays", () => {
     // Another device added n3 meanwhile; the removal still applies.
     relaysHold([["e", "n1"], ["e", "n2"], ["e", "n3"]], "", 200);
     await state().fetchBookmarks("me");
-    expect(lastPublished()).toEqual([10003, [["e", "n2"], ["e", "n3"]], ""]);
+    expect(lastPublished()).toEqual([10003, "me", [["e", "n2"], ["e", "n3"]], ""]);
     expect(state().bookmarkedIds).toEqual(["n2", "n3"]);
     expect(said()).toEqual([]);
   });
@@ -226,7 +229,7 @@ describe("bookmarking and the relays", () => {
     await state().addBookmark("n2");
     await published();
     expect(said()).toEqual([["error", "Couldn't publish your bookmarks. The new one is saved on this device only until it goes out; Vega will try again when it next starts."]]);
-    vi.mocked(publishReplaceableList).mockResolvedValue(true);
+    vi.mocked(publishReplaceableList).mockImplementation(async () => now());
     toasts()[0].action!.run();
     await vi.advanceTimersByTimeAsync(10);
     expect(said()).toEqual([["success", "Bookmarks published."]]);
@@ -237,7 +240,7 @@ describe("bookmarking and the relays", () => {
     vi.mocked(publishReplaceableList).mockRejectedValue(new Error("no relay"));
     await state().addBookmark("n2");
     await published();
-    vi.mocked(publishReplaceableList).mockResolvedValue(false);
+    vi.mocked(publishReplaceableList).mockResolvedValue(null);
     toasts()[0].action!.run();
     await vi.advanceTimersByTimeAsync(10);
     expect(said()).toEqual([["error", "Couldn't publish your bookmarks: you are not signed in with a key that can sign."]]);

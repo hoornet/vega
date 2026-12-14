@@ -46,7 +46,7 @@ describe("summarizeContactAnswers", () => {
   // only one holding the list, was slow. That must not read as "follows nobody".
   it("is unknown, not none, when a relay stayed silent and nobody returned a list", () => {
     const result = summarizeContactAnswers([answer(), answer(), answer(), answer({ answered: false })]);
-    expect(result).toEqual({ status: "unknown" });
+    expect(result).toEqual({ status: "unknown", partly: true });
   });
 
   it("is none only when every remote relay finished and none has a list", () => {
@@ -55,7 +55,7 @@ describe("summarizeContactAnswers", () => {
 
   it("uses a list from a relay even if others stayed silent", () => {
     const found = list(50);
-    expect(summarizeContactAnswers([answer({ lists: [found] }), answer({ answered: false })])).toEqual({ status: "found", list: found });
+    expect(summarizeContactAnswers([answer({ lists: [found] }), answer({ answered: false })])).toEqual({ status: "found", list: found, partly: true });
   });
 
   it("does not let the embedded relay vouch that there is no list", () => {
@@ -66,7 +66,7 @@ describe("summarizeContactAnswers", () => {
 
   it("does accept a list the embedded relay holds", () => {
     const cached = list(70);
-    expect(summarizeContactAnswers([answer({ local: true, lists: [cached] }), answer({ answered: false })])).toEqual({ status: "found", list: cached });
+    expect(summarizeContactAnswers([answer({ local: true, lists: [cached] }), answer({ answered: false })])).toEqual({ status: "found", list: cached, partly: true });
   });
 
   it("is unknown when nothing was asked", () => {

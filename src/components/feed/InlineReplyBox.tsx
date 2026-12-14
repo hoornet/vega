@@ -2,7 +2,8 @@ import { useState, useRef } from "react";
 import { NDKEvent } from "@nostr-dev-kit/ndk";
 import { publishReply } from "../../lib/nostr";
 import { useCanSign } from "../../stores/user";
-import { uploadImage, uploadBytes } from "../../lib/upload";
+import { uploadImage, uploadBytes, uploadProblem } from "../../lib/upload";
+import { currentAccount } from "../../lib/currentAccount";
 import { useAutoResize } from "../../hooks/useAutoResize";
 import { useReplyCount } from "../../hooks/useReplyCount";
 import { EmojiPicker } from "../shared/EmojiPicker";
@@ -81,7 +82,7 @@ export function InlineReplyBox({ event, name, rootEvent }: InlineReplyBoxProps) 
       const url = await uploadImage(file);
       addAttachment(url);
     } catch (err) {
-      setUploadError(`Upload failed: ${err}`);
+      setUploadError(uploadProblem(err));
     } finally {
       setUploading(false);
     }
@@ -110,14 +111,15 @@ export function InlineReplyBox({ event, name, rootEvent }: InlineReplyBoxProps) 
       setUploading(true);
       setUploadError(null);
       try {
+        const account = currentAccount();
         const bytes = await readFile(pastedText.trim());
         const fileName = pastedText.trim().split(/[\\/]/).pop() || "file";
         const ext = fileName.split(".").pop()?.toLowerCase() || "";
         const mimeMap: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp" };
-        const url = await uploadBytes(new Uint8Array(bytes), fileName, mimeMap[ext] || "application/octet-stream");
+        const url = await uploadBytes(new Uint8Array(bytes), fileName, mimeMap[ext] || "application/octet-stream", account);
         addAttachment(url);
       } catch (err) {
-        setUploadError(`Upload failed: ${err}`);
+        setUploadError(uploadProblem(err));
       } finally {
         setUploading(false);
       }
@@ -125,6 +127,7 @@ export function InlineReplyBox({ event, name, rootEvent }: InlineReplyBoxProps) 
   };
 
   const handleFilePicker = async () => {
+    const account = currentAccount(); // before the picker: another one can be signed in when it closes
     try {
       const selected = await open({
         multiple: false,
@@ -137,10 +140,10 @@ export function InlineReplyBox({ event, name, rootEvent }: InlineReplyBoxProps) 
       const fileName = selected.split(/[\\/]/).pop() || "file";
       const ext = fileName.split(".").pop()?.toLowerCase() || "";
       const mimeMap: Record<string, string> = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime" };
-      const url = await uploadBytes(new Uint8Array(bytes), fileName, mimeMap[ext] || "application/octet-stream");
+      const url = await uploadBytes(new Uint8Array(bytes), fileName, mimeMap[ext] || "application/octet-stream", account);
       addAttachment(url);
     } catch (err) {
-      setUploadError(`Upload failed: ${err}`);
+      setUploadError(uploadProblem(err));
     } finally {
       setUploading(false);
     }

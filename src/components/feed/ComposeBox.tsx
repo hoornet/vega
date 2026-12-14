@@ -2,7 +2,8 @@ import { useState, useRef, useEffect } from "react";
 import { afterPointerRelease } from "../../lib/pointer";
 import { markSaidHello } from "../../stores/firstRun";
 import { publishNote, publishPoll } from "../../lib/nostr";
-import { uploadImage, uploadBytes } from "../../lib/upload";
+import { uploadImage, uploadBytes, uploadProblem } from "../../lib/upload";
+import { currentAccount } from "../../lib/currentAccount";
 import { PollCompose } from "../poll/PollCompose";
 import { useAutoResize } from "../../hooks/useAutoResize";
 import { useUserStore, useCanSign } from "../../stores/user";
@@ -152,14 +153,14 @@ export function ComposeBox({ onPublished, onNoteInjected, confirmPosted = false 
       const url = await uploadImage(file);
       addAttachment(url);
     } catch (err) {
-      setError(`Image upload failed: ${err}`);
+      setError(uploadProblem(err));
     } finally {
       setUploading(false);
     }
   };
 
   // Upload a file by path using TS upload with NIP-98 auth
-  const handleNativeUpload = async (filePath: string) => {
+  const handleNativeUpload = async (filePath: string, account: string | null) => {
     setUploading(true);
     setError(null);
     try {
@@ -177,10 +178,10 @@ export function ComposeBox({ onPublished, onNoteInjected, confirmPosted = false 
         mov: "video/quicktime", ogg: "video/ogg", m4v: "video/mp4",
       };
       const mimeType = mimeMap[ext] || "application/octet-stream";
-      const url = await uploadBytes(new Uint8Array(bytes), fileName, mimeType);
+      const url = await uploadBytes(new Uint8Array(bytes), fileName, mimeType, account);
       addAttachment(url);
     } catch (err) {
-      setError(`Upload failed: ${err}`);
+      setError(uploadProblem(err));
     } finally {
       setUploading(false);
     }
@@ -211,7 +212,7 @@ export function ComposeBox({ onPublished, onNoteInjected, confirmPosted = false 
     const pastedText = e.clipboardData.getData("text/plain");
     if (pastedText && /\.(jpg|jpeg|png|gif|webp|svg|mp4|webm|mov)$/i.test(pastedText.trim()) && /^(\/|[A-Z]:\\)/.test(pastedText.trim())) {
       e.preventDefault();
-      handleNativeUpload(pastedText.trim());
+      handleNativeUpload(pastedText.trim(), currentAccount());
     }
   };
 
@@ -230,6 +231,7 @@ export function ComposeBox({ onPublished, onNoteInjected, confirmPosted = false 
   };
 
   const handleFilePicker = async () => {
+    const account = currentAccount(); // before the picker: another one can be signed in when it closes
     try {
       const selected = await open({
         multiple: false,
@@ -239,7 +241,7 @@ export function ComposeBox({ onPublished, onNoteInjected, confirmPosted = false 
       });
       if (!selected) return;
       const path = typeof selected === "string" ? selected : selected;
-      handleNativeUpload(path);
+      handleNativeUpload(path, account);
     } catch (err) {
       setError(`File picker failed: ${err}`);
     }

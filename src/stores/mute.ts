@@ -195,10 +195,10 @@ async function reconcile(pubkey: string, why: "start" | "change" | "retry"): Pro
   const revision = revisions.get(pubkey) ?? 0;
   const tags = withListChanges(base.tags, changes);
   try {
-    const published = await publishReplaceableList(MUTE_KIND, tags, base.content);
+    const published = await publishReplaceableList(MUTE_KIND, pubkey, base, tags);
     if (!stillAccount(pubkey)) return;
     const toasts = useToastStore.getState();
-    if (!published) {
+    if (published === null) {
       // No key to sign with: nothing went out. A retry that ends like this
       // must not just close its toast and say nothing.
       if (why === "retry") toasts.addToast(NO_KEY, "error", { key: FAILED });
@@ -207,7 +207,7 @@ async function reconcile(pubkey: string, why: "start" | "change" | "retry"): Pro
     // Out. The record is cleared unless a change was made meanwhile; the
     // published list is the new base either way.
     if ((revisions.get(pubkey) ?? 0) === revision) saveChanges(pubkey, noChanges());
-    saveBase(pubkey, { tags, content: base.content, createdAt: Math.floor(Date.now() / 1000) });
+    saveBase(pubkey, { tags, content: base.content, createdAt: published });
     show(setState, pubkey);
     toasts.removeByKey(FAILED);
     if (why === "retry") toasts.addToast("Mute list published.", "success");
