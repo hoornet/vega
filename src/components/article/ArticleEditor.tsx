@@ -211,7 +211,7 @@ function DraftEditor({ draft, onDrafts }: { draft: ArticleDraft | null; onDrafts
     setPublishing(true);
     setError(null);
     try {
-      const result = await publishArticle(publishFields());
+      const result = await publishArticle(publishFields(), own);
       // The article is open before the draft goes: deleting the draft first
       // swapped the editor for the drafts list, and "Published" was never seen.
       useToastStore.getState().addToast(

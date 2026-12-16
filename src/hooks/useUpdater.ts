@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { invoke } from "@tauri-apps/api/core";
-import { getProxySettings, remoteDnsProxyUrl } from "../lib/proxy";
+import { getProxySettings, remoteDnsProxyUrl, ProxyUnusableError } from "../lib/proxy";
 
 interface InstallInfo {
   can_self_update: boolean;
@@ -24,10 +24,14 @@ interface UpdateState {
   dismiss: () => void;
 }
 
-async function checkForUpdate() {
+// Saved proxy settings that cannot be used reject here, and the check is not
+// made: going out without the proxy is what they are there to prevent.
+export async function checkForUpdate() {
   const settings = await getProxySettings();
-  const proxy = settings.enabled ? remoteDnsProxyUrl(settings.url) : "";
-  return check(proxy ? { proxy } : undefined);
+  if (!settings.enabled) return check();
+  const proxy = remoteDnsProxyUrl(settings.url);
+  if (!proxy) throw new ProxyUnusableError("the proxy is on with no address");
+  return check({ proxy });
 }
 
 export function useUpdater(): UpdateState {

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import NDK, { NDKPrivateKeySigner, type NDKEvent } from "@nostr-dev-kit/ndk";
 
 const core = vi.hoisted(() => ({ ndk: null as unknown, publishToNetwork: vi.fn() }));
-vi.mock("./core", () => ({ getNDK: () => core.ndk, publishToNetwork: core.publishToNetwork, fetchFromRelay: vi.fn(), isLocalRelayUrl: () => false }));
+vi.mock("./core", () => ({ getNDK: () => core.ndk, publishToNetwork: core.publishToNetwork, fetchFromRelay: vi.fn(), isLocalRelayUrl: () => false, refuseAssistantInvocation: () => {} }));
 
 import { publishReplaceableList } from "./lists";
 

@@ -1,5 +1,6 @@
 import { NDKEvent, NDKFilter, NDKKind, NDKUserProfile, profileFromEvent } from "@nostr-dev-kit/ndk";
-import { fetchReplaceableList, relaysToAsk } from "./lists";
+import { signAs } from "./signer";
+import { fetchReplaceableList, publishReplaceableList, relaysToAsk } from "./lists";
 export { relaysToAsk };
 import { getNDK, fetchWithTimeout, fetchFromRelay, builtInRelayTest, FEED_TIMEOUT, publishToNetwork } from "./core";
 import {
@@ -39,7 +40,7 @@ export async function publishProfile(fields: ProfileFields, pubkey: string): Pro
   const event = new NDKEvent(instance);
   event.kind = 0;
   event.content = JSON.stringify(fields);
-  await event.sign(signer);
+  await signAs(event, signer, pubkey);
   await publishToNetwork(event);
   return profileFromEvent(event);
 }
@@ -73,20 +74,20 @@ export async function fetchContactList(
 }
 
 /**
- * Publish a contact list. The caller supplies the complete tag set and content
- * — built from the newest known list by `nextContactTags` — so relay hints,
- * petnames and non-`p` tags are carried over. This function never invents a
- * list from a bare array of pubkeys; that shape is what made the wipe possible.
+ * Publish `pubkey`'s contact list. The caller supplies the complete tag set,
+ * built by `nextContactTags` from `base`, the newest known list, whose
+ * content goes out unchanged: relay hints, petnames and non-`p` tags are
+ * carried over. This function never invents a list from a bare array of
+ * pubkeys; that shape is what made the wipe possible.
+ *
+ * Signed with `pubkey`'s key or not at all, and dated after `base`, as the
+ * other replaceable lists are (`publishReplaceableList`): signed with whatever
+ * key was in hand, one account's follows could replace another's. Gives the
+ * date the list went out with, or null when the key in hand is not theirs
+ * (nothing was published).
  */
-export async function publishContactList(tags: string[][], content: string): Promise<void> {
-  const instance = getNDK();
-  if (!instance.signer) throw new Error("Not logged in");
-
-  const event = new NDKEvent(instance);
-  event.kind = 3;
-  event.content = content;
-  event.tags = tags;
-  await publishToNetwork(event);
+export function publishContactList(pubkey: string, base: ContactListSnapshot, tags: string[][]): Promise<number | null> {
+  return publishReplaceableList(3, pubkey, base, tags);
 }
 
 export async function fetchProfile(pubkey: string) {

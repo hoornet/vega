@@ -302,19 +302,69 @@ fn proxy_settings_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, Str
         .map_err(|e| e.to_string())
 }
 
-fn load_proxy_settings(path: std::path::PathBuf) -> ProxySettings {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return ProxySettings::default();
+/// What the saved proxy settings say. `Ok(None)`: there is no file, so no proxy was ever
+/// saved here. `Err`: there is a file and it cannot be read or understood. That is never
+/// taken for "off": the file exists because someone saved a proxy, perhaps Tor, and until
+/// December 2026 a damaged one turned the proxy off without a word.
+fn read_proxy_settings(path: &std::path::Path) -> Result<Option<ProxySettings>, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        // A link that leads nowhere reads as "not found" too, and is not the same thing.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return match std::fs::symlink_metadata(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Ok(_) => Err("the proxy settings could not be read: the file is a link to nothing".into()),
+                Err(e) => Err(format!("the proxy settings could not be read: {e}")),
+            };
+        }
+        Err(e) => return Err(format!("the proxy settings could not be read: {e}")),
     };
-    serde_json::from_str(&raw).unwrap_or_default()
+    // Where, not what: serde's message can quote a value from the file, and the proxy address
+    // may carry a password.
+    serde_json::from_str(&raw).map(Some).map_err(|e| {
+        format!("the proxy settings are damaged (line {}, column {})", e.line(), e.column())
+    })
 }
 
-fn load_proxy_settings_from_disk(app: &tauri::AppHandle) -> ProxySettings {
+fn read_proxy_settings_from_disk(app: &tauri::AppHandle) -> Result<Option<ProxySettings>, String> {
+    // No data directory: nothing can have been saved, and nothing can be.
     let Ok(path) = proxy_settings_path(app) else {
-        return ProxySettings::default();
+        return Ok(None);
     };
-    load_proxy_settings(path)
+    read_proxy_settings(&path)
 }
+
+/// The settings as the frontend is to use them. A saved proxy that is on with an address
+/// that is not valid is an error as well, not "off".
+fn usable_proxy_settings(
+    saved: Result<Option<ProxySettings>, String>,
+) -> Result<ProxySettings, String> {
+    let settings = saved?.unwrap_or_default();
+    validate_proxy_settings(&settings)
+        .map_err(|e| format!("the saved proxy setting is not valid: {e}"))?;
+    Ok(settings)
+}
+
+/// A proxy that leads nowhere: a port on this computer that nothing serves. The webview is
+/// built with it when the saved setting cannot be used, so that nothing leaves the computer
+/// instead of everything leaving it unprotected. Settings can still be opened and saved, since
+/// the app itself is not fetched over the network.
+const NOWHERE_PROXY: &str = "http://127.0.0.1:1";
+
+/// The proxy the webview is built with, if any.
+fn webview_proxy_url(saved: Result<Option<ProxySettings>, String>) -> Option<tauri::Url> {
+    let usable = usable_proxy_settings(saved).and_then(|settings| enabled_proxy_url(&settings));
+    match usable {
+        Ok(url) => url,
+        Err(e) => {
+            eprintln!("[proxy] {e}; connecting to nothing until the proxy is saved again");
+            Some(NOWHERE_PROXY.parse().expect("a valid URL"))
+        }
+    }
+}
+
+/// Far longer than any proxy address, and far below the longest address reqwest can use.
+const MAX_PROXY_URL_LEN: usize = 2048;
 
 fn validate_proxy_settings(settings: &ProxySettings) -> Result<(), String> {
     if !settings.enabled {
@@ -324,6 +374,16 @@ fn validate_proxy_settings(settings: &ProxySettings) -> Result<(), String> {
     let url = settings.url.trim();
     if url.is_empty() {
         return Err("Proxy URL is required when proxy is enabled".into());
+    }
+    // The frontend hands reqwest the address as written, upgrading `socks5` to `socks5h` on the
+    // string itself, while the URL crate skips tabs and line breaks anywhere in it: with one
+    // inside the scheme, Rust read a socks5 proxy and the frontend did not upgrade it, so names
+    // were looked up on this computer.
+    if url.chars().any(char::is_control) {
+        return Err("Proxy URL must not contain tabs, line breaks or other control characters".into());
+    }
+    if url.len() > MAX_PROXY_URL_LEN {
+        return Err("Proxy URL is too long".into());
     }
 
     let parsed = url
@@ -338,6 +398,24 @@ fn validate_proxy_settings(settings: &ProxySettings) -> Result<(), String> {
     }
     if parsed.port_or_known_default().is_none() {
         return Err("Proxy URL must include a port".into());
+    }
+    // What follows refuses addresses one of the four ways out cannot use as written.
+    //
+    // The webview is handed the port as the URL crate keeps it, and that leaves out a port that
+    // is the scheme's default: `http://proxy` and `http://proxy:80` reach it with no port.
+    if parsed.port().is_none() {
+        return Err("Proxy URL must include a port other than 80".into());
+    }
+    // Nothing listens on port 0; no request can go through it.
+    if parsed.port() == Some(0) {
+        return Err("Proxy URL must include a port other than 0".into());
+    }
+    // reqwest, which carries plugin-http, the updater and the assistant, can use only a proxy
+    // address that also reads as an `http::Uri`. A `%` in the host does not, and a name with
+    // letters outside ASCII is written that way.
+    let reqwest_reads = parsed.as_str().parse::<tauri::http::Uri>().ok();
+    if reqwest_reads.and_then(|uri| uri.authority().cloned()).is_none() {
+        return Err("Proxy URL must name the host with plain letters, digits, dots and dashes".into());
     }
 
     Ok(())
@@ -359,23 +437,41 @@ fn enabled_proxy_url(settings: &ProxySettings) -> Result<Option<tauri::Url>, Str
 
 #[tauri::command]
 fn get_proxy_settings(app: tauri::AppHandle) -> Result<ProxySettings, String> {
-    Ok(load_proxy_settings_from_disk(&app))
+    usable_proxy_settings(read_proxy_settings_from_disk(&app))
 }
 
 #[tauri::command]
 fn save_proxy_settings(app: tauri::AppHandle, settings: ProxySettings) -> Result<(), String> {
     validate_proxy_settings(&settings)?;
     let path = proxy_settings_path(&app)?;
+    write_proxy_settings(&path, &settings)
+}
+
+/// Written beside the file and renamed over it, so a crash or a full disk mid-write leaves
+/// the old settings or the new ones, never half a file.
+fn write_proxy_settings(path: &std::path::Path, settings: &ProxySettings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-
     let normalized = ProxySettings {
         enabled: settings.enabled,
         url: settings.url.trim().to_string(),
     };
     let raw = serde_json::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
-    std::fs::write(path, raw).map_err(|e| e.to_string())
+    let partial = path.with_extension("json.partial");
+    // On the disk before it takes the old file's place: renamed while still in the cache, a
+    // power cut can leave an empty file under the name.
+    let mut file = std::fs::File::create(&partial).map_err(|e| e.to_string())?;
+    let written = std::io::Write::write_all(&mut file, raw.as_bytes()).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = written {
+        std::fs::remove_file(&partial).ok();
+        return Err(e.to_string());
+    }
+    std::fs::rename(&partial, path).map_err(|e| {
+        std::fs::remove_file(&partial).ok();
+        e.to_string()
+    })
 }
 
 /// The main window. Hidden (`visible` false) for a start with `--hidden`, the login entry's: the
@@ -388,14 +484,10 @@ fn create_main_window(app: &tauri::App, visible: bool) -> tauri::Result<tauri::W
         .min_inner_size(900.0, 600.0)
         .visible(visible);
 
-    match enabled_proxy_url(&load_proxy_settings_from_disk(app.handle())) {
-        Ok(Some(url)) => {
-            builder = builder.proxy_url(url);
-        }
-        Ok(None) => {}
-        Err(e) => {
-            eprintln!("[proxy] Ignoring invalid saved proxy setting: {}", e);
-        }
+    // A saved setting that cannot be used gets a proxy that leads nowhere, never none: the
+    // relays connect from this webview before any of the frontend's code could object.
+    if let Some(url) = webview_proxy_url(read_proxy_settings_from_disk(app.handle())) {
+        builder = builder.proxy_url(url);
     }
 
     builder.build()
@@ -1389,8 +1481,9 @@ pub fn run() {
 mod tests {
     use super::{
         cache_in_memory, create_cache_tables, enabled_proxy_url, is_damage, migrate_dir,
-        migrate_dir_with, open_db, open_db_with, rename_sqlite, sqlite_base, ProxySettings,
-        APP_IDENTIFIER, CACHE_TABLES, LEGACY_IDENTIFIER,
+        migrate_dir_with, open_db, open_db_with, read_proxy_settings, rename_sqlite, sqlite_base,
+        usable_proxy_settings, webview_proxy_url, write_proxy_settings, ProxySettings,
+        APP_IDENTIFIER, CACHE_TABLES, LEGACY_IDENTIFIER, NOWHERE_PROXY,
     };
     use crate::relay::db::{create_relay_tables, open_relay_db, RELAY_TABLES};
     use std::fs;
@@ -1540,6 +1633,183 @@ mod tests {
         };
 
         assert!(enabled_proxy_url(&settings).is_err());
+    }
+
+    // ── Saved proxy settings that cannot be used ────────────────────────────
+
+    fn proxy(enabled: bool, url: &str) -> ProxySettings {
+        ProxySettings { enabled, url: url.into() }
+    }
+
+    #[test]
+    fn no_proxy_file_means_no_proxy_was_ever_saved() {
+        let root = scratch_root();
+        let saved = read_proxy_settings(&root.join("proxy.json"));
+        assert!(matches!(saved, Ok(None)));
+        assert!(webview_proxy_url(saved).is_none());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    // Someone on Tor whose settings file was cut short by a crash went out in the open:
+    // a file that is there and cannot be understood was read as "off".
+    #[test]
+    fn a_proxy_file_that_cannot_be_understood_is_never_off() {
+        let root = scratch_root();
+        let path = root.join("proxy.json");
+        for body in ["", "{\"enabled\": tr", "{}", "{\"enabled\": \"yes\", \"url\": 1}", "not json"] {
+            write(&path, body);
+            assert!(read_proxy_settings(&path).is_err(), "{body:?}");
+            assert!(usable_proxy_settings(read_proxy_settings(&path)).is_err(), "{body:?}");
+            let url = webview_proxy_url(read_proxy_settings(&path)).expect("a proxy, not none");
+            assert_eq!(url.as_str(), format!("{NOWHERE_PROXY}/"), "{body:?}");
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_damaged_proxy_file_is_not_quoted_back() {
+        let root = scratch_root();
+        let path = root.join("proxy.json");
+        write(&path, "{\"enabled\": \"socks5://tor:hunter2@127.0.0.1:9050\", \"url\": \"\"}");
+        let said = read_proxy_settings(&path).unwrap_err();
+        assert!(!said.contains("hunter2"), "{said}");
+        assert!(said.contains("line 1"), "{said}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_proxy_file_that_cannot_be_read_is_never_off() {
+        let root = scratch_root();
+        let path = root.join("proxy.json");
+        fs::create_dir_all(&path).unwrap(); // reading it fails, and not with NotFound
+        assert!(read_proxy_settings(&path).is_err());
+        assert_eq!(webview_proxy_url(read_proxy_settings(&path)).unwrap().as_str(), format!("{NOWHERE_PROXY}/"));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_proxy_file_that_links_to_nothing_is_never_off() {
+        let root = scratch_root();
+        let path = root.join("proxy.json");
+        std::os::unix::fs::symlink(root.join("gone.json"), &path).unwrap();
+        assert!(read_proxy_settings(&path).is_err());
+        assert_eq!(webview_proxy_url(read_proxy_settings(&path)).unwrap().as_str(), format!("{NOWHERE_PROXY}/"));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_saved_proxy_that_is_on_with_an_address_that_is_not_valid_is_never_off() {
+        for settings in [proxy(true, ""), proxy(true, "ftp://127.0.0.1:21"), proxy(true, "socks5h://127.0.0.1:9050")] {
+            assert!(usable_proxy_settings(Ok(Some(settings.clone()))).is_err(), "{}", settings.url);
+            assert_eq!(webview_proxy_url(Ok(Some(settings))).unwrap().as_str(), format!("{NOWHERE_PROXY}/"));
+        }
+    }
+
+    #[test]
+    fn a_saved_proxy_is_used_and_a_saved_off_is_off() {
+        let on = webview_proxy_url(Ok(Some(proxy(true, "socks5://127.0.0.1:9050")))).unwrap();
+        assert_eq!(on.as_str(), "socks5://127.0.0.1:9050");
+        assert!(webview_proxy_url(Ok(Some(proxy(false, "")))).is_none());
+        let off = usable_proxy_settings(Ok(None)).unwrap();
+        assert!(!off.enabled);
+    }
+
+    #[test]
+    fn saved_proxy_settings_read_back_and_leave_nothing_beside_them() {
+        let root = scratch_root();
+        let path = root.join("data").join("proxy.json");
+        write_proxy_settings(&path, &proxy(true, "  socks5://127.0.0.1:9050  ")).unwrap();
+        write_proxy_settings(&path, &proxy(false, "socks5://127.0.0.1:9050")).unwrap();
+        let back = read_proxy_settings(&path).unwrap().unwrap();
+        assert!(!back.enabled);
+        assert_eq!(back.url, "socks5://127.0.0.1:9050");
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("proxy.json")]);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// Addresses people use, which must keep working. Port 1, where nothing listens.
+    const PROXIES_IN_USE: [&str; 10] = [
+        "socks5://tor user:pass word@127.0.0.1:1",
+        "socks5://127.0.0.1:1",
+        "socks5://localhost:1",
+        "http://127.0.0.1:1",
+        "socks5://127.0.0.1:1/",
+        "socks5://LOCALHOST:1",
+        "SOCKS5://127.0.0.1:1",
+        "socks5://us%65r:p%40ss@127.0.0.1:1",
+        "socks5://[::1]:1",
+        "http://[::1]:1",
+    ];
+
+    #[test]
+    fn proxy_addresses_people_use_are_accepted() {
+        for url in PROXIES_IN_USE {
+            assert!(usable_proxy_settings(Ok(Some(proxy(true, url)))).is_ok(), "{url}");
+        }
+    }
+
+    /// Addresses one of the four ways out cannot use as written: reqwest needs one that also
+    /// reads as an `http::Uri` (no `%` in the host, which a name with letters outside ASCII
+    /// becomes, and not too long once upgraded to `socks5h`), the webview is handed the port as
+    /// the URL crate keeps it (none for a scheme's default), and a tab in the scheme hid
+    /// `socks5` from the frontend's upgrade.
+    #[test]
+    fn proxy_addresses_a_way_out_cannot_use_are_never_off() {
+        let too_long = format!("socks5://127.0.0.1:1/{}", "a".repeat(super::MAX_PROXY_URL_LEN + 1 - "socks5://127.0.0.1:1/".len()));
+        for url in [
+            "socks5://exa%6Dple.invalid:1",
+            "socks5://bücher.invalid:1",
+            "http://127.0.0.1",
+            "http://127.0.0.1:80",
+            "socks5://127.0.0.1:0",
+            "soc\tks5://127.0.0.1:1",
+            "socks5://127.0.\n0.1:1",
+            "socks5://127.0.0.1:\u{1}1",
+            too_long.as_str(),
+        ] {
+            assert!(usable_proxy_settings(Ok(Some(proxy(true, url)))).is_err(), "{url}");
+            assert_eq!(
+                webview_proxy_url(Ok(Some(proxy(true, url)))).unwrap().as_str(),
+                format!("{NOWHERE_PROXY}/"),
+                "{url}"
+            );
+        }
+    }
+
+    /// Every form of address people use is one reqwest really sends through: a request to a
+    /// server on this computer, made through it as plugin-http, the updater and the assistant
+    /// make theirs (`socks5` read as `socks5h`), must never reach that server.
+    #[tokio::test]
+    async fn every_accepted_proxy_address_is_one_reqwest_sends_through() {
+        crate::assistant::ensure_tls_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("http://{}/", listener.local_addr().unwrap());
+        let reached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = reached.clone();
+        tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+
+        for url in PROXIES_IN_USE {
+            assert!(usable_proxy_settings(Ok(Some(proxy(true, url)))).is_ok(), "{url}");
+            let remote_dns = match url.get(..9) {
+                Some(scheme) if scheme.eq_ignore_ascii_case("socks5://") => format!("socks5h://{}", &url[9..]),
+                _ => url.to_string(),
+            };
+            let client = reqwest::Client::builder()
+                .proxy(reqwest::Proxy::all(&remote_dns).unwrap())
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+                .unwrap();
+            let sent = client.get(&target).send().await;
+            assert!(sent.is_err(), "{url}: a request went out");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            assert!(!reached.load(std::sync::atomic::Ordering::SeqCst), "{url}: reached the server");
+        }
     }
 
     #[test]

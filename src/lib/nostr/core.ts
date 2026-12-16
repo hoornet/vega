@@ -206,6 +206,18 @@ function ownNetworkRelays(ndk: NDK, builtIn: (url: string) => boolean): NDKRelay
 }
 
 /**
+ * `@vega …` asks the assistant; with the assistant on it is never a note.
+ * Refused wherever an event is signed or published, before signing, so that a
+ * box whose mode switch failed cannot put a question to the assistant on the
+ * network under the user's key, nor show it to a remote signer.
+ */
+export function refuseAssistantInvocation(event: NDKEvent): void {
+  if (assistantEnabled() && isAssistantInvocation(event.content ?? "")) {
+    throw new Error("it starts with @vega, which asks the assistant instead of posting");
+  }
+}
+
+/**
  * Publish an event, and call it published only when the network has it.
  *
  * NDK's own `event.publish()` waits until every relay in its set has answered
@@ -237,12 +249,7 @@ function ownNetworkRelays(ndk: NDK, builtIn: (url: string) => boolean): NDKRelay
  * the event…"), so callers and `explainPublishError` need no second case.
  */
 export async function publishToNetwork(event: NDKEvent, relaySet?: NDKRelaySet, timeoutMs?: number): Promise<Set<NDKRelay>> {
-  // `@vega …` asks the assistant; with the assistant on it is never a note. Held here, where
-  // every publish passes, so that a box whose mode switch failed cannot put a question to the
-  // assistant on the network under the user's key. Before signing: nothing is signed either.
-  if (assistantEnabled() && isAssistantInvocation(event.content ?? "")) {
-    throw new Error("it starts with @vega, which asks the assistant instead of posting");
-  }
+  refuseAssistantInvocation(event);
   const ndk = event.ndk ?? getNDK();
   // As NDK does it: signed first, because the relays are worked out from the author.
   if (!event.sig) await event.sign();

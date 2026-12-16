@@ -46,6 +46,7 @@ import { SignupOverlay } from "./components/shared/SignupOverlay";
 import { getTheme, applyTheme } from "./lib/themes";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { listenForLaunchCommands, launchCommandsReady } from "./lib/launchCommands";
+import { sayIfProxyUnusable } from "./lib/proxyWarning";
 
 function App() {
   const currentView = useUIStore((s) => s.currentView);
@@ -78,6 +79,8 @@ function App() {
 
   // `vega --compose` and the like, from this launch's command line and from later launches (src/lib/launchCommands.ts).
   useEffect(() => listenForLaunchCommands(), []);
+  // Saved proxy settings that cannot be used: the webview connects to nothing (lib.rs), and this says why.
+  useEffect(() => { void sayIfProxyUnusable(); }, []);
   // A `nostr:` link waits while onboarding is on screen, and opens once it is done.
   useEffect(() => {
     if (onboardingDone) launchCommandsReady();

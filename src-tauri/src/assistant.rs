@@ -284,13 +284,29 @@ fn assistant_proxy(url: &str) -> String {
 }
 
 fn client(app: &AppHandle, base: &str) -> Result<reqwest::Client, String> {
+    client_with(base, || crate::read_proxy_settings_from_disk(app))
+}
+
+/// The client for `base`: through the saved proxy, unless `base` is on this computer. Saved proxy
+/// settings that cannot be used stop the request: sent without the proxy, a prompt and its key
+/// would go out in the open, which is what the proxy is there to prevent.
+fn client_with(
+    base: &str,
+    saved: impl FnOnce() -> Result<Option<crate::ProxySettings>, String>,
+) -> Result<reqwest::Client, String> {
     let url: Url = base.parse().map_err(|_| "That is not a web address.".to_string())?;
     let mut builder = client_builder();
     if is_loopback(&url) {
         builder = builder.no_proxy();
-    } else if let Some(proxy) = crate::enabled_proxy_url(&crate::load_proxy_settings_from_disk(app))? {
-        let proxy = assistant_proxy(proxy.as_str());
-        builder = builder.proxy(reqwest::Proxy::all(&proxy).map_err(|e| e.to_string())?);
+    } else {
+        let settings = crate::usable_proxy_settings(saved()).map_err(|e| {
+            eprintln!("[assistant] {e}");
+            "Vega can't use your saved proxy settings, so it isn't sending anything. Save them again in Settings, under Advanced.".to_string()
+        })?;
+        if let Some(proxy) = crate::enabled_proxy_url(&settings)? {
+            let proxy = assistant_proxy(proxy.as_str());
+            builder = builder.proxy(reqwest::Proxy::all(&proxy).map_err(|e| e.to_string())?);
+        }
     }
     builder.build().map_err(|e| e.to_string())
 }
@@ -993,6 +1009,17 @@ mod tests {
         assert_eq!(assistant_proxy("socks5://127.0.0.1:9050"), "socks5h://127.0.0.1:9050");
         assert_eq!(assistant_proxy("socks5h://127.0.0.1:9050"), "socks5h://127.0.0.1:9050");
         assert_eq!(assistant_proxy("http://proxy.example:8080"), "http://proxy.example:8080");
+    }
+
+    #[test]
+    fn proxy_settings_that_cannot_be_used_stop_a_request_that_would_leave_the_computer() {
+        let damaged = || Err("the proxy settings are damaged (line 1, column 14)".to_string());
+        let refused = client_with("https://api.anthropic.com", damaged).unwrap_err();
+        assert!(refused.contains("isn't sending anything"), "{refused}");
+        // A model on this computer never goes through the proxy, so nothing stops it.
+        assert!(client_with("http://127.0.0.1:11434/v1", damaged).is_ok());
+        // No proxy saved here: the request goes as it is.
+        assert!(client_with("https://api.anthropic.com", || Ok(None)).is_ok());
     }
 
     #[tokio::test]

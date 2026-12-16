@@ -18,6 +18,7 @@ const ndk = vi.hoisted(() => ({
 vi.mock("./core", () => ({
   getNDK: () => ndk,
   publishToNetwork,
+  refuseAssistantInvocation: () => {},
   fetchFromRelay,
   // The built-in relay: at a local address, and (here) never in the user's list.
   builtInRelayTest: () => (url: string) => /^ws:\/\/(127\.0\.0\.1|localhost):/.test(url),

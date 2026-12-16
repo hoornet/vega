@@ -1,6 +1,6 @@
 import NDK, { NDKEvent, NDKFilter, NDKKind, NDKRelay } from "@nostr-dev-kit/ndk";
 import { getNDK, fetchFromRelay, isLocalRelayUrl, publishToNetwork } from "./core";
-import { signerFor } from "./signer";
+import { signerFor, signAs } from "./signer";
 import { newerContactList, summarizeContactAnswers, type ContactListResult, type ContactListSnapshot, type RelayContactAnswer } from "../contacts";
 
 // Reading and publishing a replaceable list the user owns (kind 3, 10000,
@@ -103,7 +103,7 @@ export async function publishReplaceableList(kind: number, pubkey: string, base:
   event.tags = tags;
   const date = Math.max(Math.floor(Date.now() / 1000), base.createdAt + 1);
   event.created_at = date;
-  await event.sign(signer);
+  await signAs(event, signer, pubkey);
   await publishToNetwork(event);
   return date;
 }

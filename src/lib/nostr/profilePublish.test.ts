@@ -11,6 +11,7 @@ const BUILT_IN = "ws://127.0.0.1:4869/";
 vi.mock("./core", () => ({
   getNDK: () => holder.ndk,
   publishToNetwork: (event: unknown) => holder.publishToNetwork(event),
+  refuseAssistantInvocation: () => {},
   fetchWithTimeout: vi.fn(),
   fetchFromRelay: (...args: unknown[]) => holder.fetchFromRelay(...args),
   isLocalRelayUrl: (url: string) => url.startsWith("ws://127.0.0.1:"),
