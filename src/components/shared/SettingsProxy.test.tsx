@@ -52,16 +52,22 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("the proxy section, when the saved settings cannot be used", () => {
-  it("says Vega is connecting to nothing, and offers Save with nothing changed, so that off can be saved", async () => {
+  it("says Vega is connecting to nothing, and shows the proxy on with no address, so one press of Save cannot turn it off", async () => {
     openProxy();
     expect((await screen.findByRole("alert")).textContent).toMatch(/can't use your saved proxy settings, so it isn't connecting to anything/);
+    expect(screen.getByRole("switch", { name: "Use proxy for connections" }).getAttribute("aria-checked")).toBe("true");
+    expect((screen.getByPlaceholderText("socks5://127.0.0.1:9050") as HTMLInputElement).value).toBe("");
+    expect(save().disabled).toBe(true);
+    expect(screen.queryByText("Proxy URL is required")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("socks5://127.0.0.1:9050"), { target: { value: "socks5://127.0.0.1:9050" } });
     expect(save().disabled).toBe(false);
   });
 
-  it("is put right by saving, which takes down the warning and the startup toast and asks for a restart", async () => {
+  it("is put right by saving, here with the proxy switched off, which takes down the warning and the startup toast and asks for a restart", async () => {
     useToastStore.getState().addToast("Vega can't use your saved proxy settings", "error", { sticky: true, key: PROXY_UNUSABLE_TOAST });
     openProxy();
     await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("switch", { name: "Use proxy for connections" }));
     fireEvent.click(save());
     await waitFor(() => expect(backend.saves).toEqual([{ enabled: false, url: "" }]));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());

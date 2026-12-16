@@ -524,8 +524,9 @@ function ProxySection() {
   const [status, setStatus] = useState<"loading" | "idle" | "saving" | "saved" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
   // The saved settings could not be used (a damaged file, or on with an address that is not
-  // valid). Vega is connecting to nothing until they are saved again, so Save is offered even
-  // with nothing changed: "off" may be exactly what someone wants to save.
+  // valid). Vega is connecting to nothing until they are saved again. Shown as on with no
+  // address, so that saving needs one, or the switch turned off on purpose: shown as off,
+  // one press of Save turned the proxy off for good, for someone who meant to mend it.
   const [unusable, setUnusable] = useState(false);
 
   useEffect(() => {
@@ -536,6 +537,9 @@ function ProxySection() {
         setStatus("idle");
       })
       .catch(() => {
+        const mend = { enabled: true, url: "" };
+        setSettings(mend);
+        setInitial(mend);
         setUnusable(true);
         setStatus("idle");
       });
@@ -618,7 +622,7 @@ function ProxySection() {
           {PROXY_UNUSABLE_MESSAGE}
         </p>
       )}
-      {(error || validationError) && (
+      {(error || (dirty && validationError)) && (
         <p className="text-danger text-caption mt-1 ml-12">{error ?? validationError}</p>
       )}
       {savedNeedsRestart && (
