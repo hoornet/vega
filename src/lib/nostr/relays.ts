@@ -1,5 +1,6 @@
 import { NDKEvent, NDKFilter, NDKKind } from "@nostr-dev-kit/ndk";
 import { getNDK, fetchWithTimeout, SINGLE_TIMEOUT, publishToNetwork, RETIRED_VEGA_RELAY, VEGA_RELAY } from "./core";
+import { signerFor, signAs } from "./signer";
 
 export interface UserRelayList { read: string[]; write: string[]; }
 
@@ -54,13 +55,19 @@ export async function fetchUserDMRelayList(pubkey: string): Promise<string[]> {
   return Array.from(urls);
 }
 
-export async function publishRelayList(relayUrls: string[]): Promise<void> {
-  const instance = getNDK();
-  if (!instance.signer) throw new Error("Not logged in");
-  const event = new NDKEvent(instance);
+/**
+ * Publish `pubkey`'s relay list (kind 10002). Signed with that account's key
+ * and with that very signer, or not at all: signed with whatever key is in
+ * hand, it would replace another account's list.
+ */
+export async function publishRelayList(pubkey: string, relayUrls: string[]): Promise<void> {
+  const signer = await signerFor(pubkey);
+  if (!signer) throw new Error("Vega does not have this account's key");
+  const event = new NDKEvent(getNDK());
   event.kind = 10002 as NDKKind;
   event.content = "";
   event.tags = relayUrls.map((url) => ["r", url]);
+  await signAs(event, signer, pubkey);
   await publishToNetwork(event);
 }
 

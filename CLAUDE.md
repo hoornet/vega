@@ -205,6 +205,7 @@ A new topic gets a rule file of its own, with the files it governs in `paths:`, 
 - **Destructive actions and the secret key** (`.claude/rules/secret-key.md`): removing an account, the backup reminder, sign-up, the identity banner.
 - **App identifier & data migration (v0.14.0)** (`.claude/rules/data-migration.md`): the app identifier, migrating data dirs, SQLite with its WAL, damaged databases.
 - **One Vega at a time, and launching it from outside** (`.claude/rules/launching.md`): single instance, --compose, start at login, nostr: links, notification clicks.
+- **The network proxy** (`.claude/rules/proxy.md`): the four ways out, saved settings that cannot be used, connecting to nothing.
 - **The assistant** (`.claude/rules/assistant.md`): @vega, keys in Rust, context packs, what is never sent.
 - **Mentions** (`.claude/rules/mentions.md`): @ suggestions, what counts as a mention, the keyboard.
 

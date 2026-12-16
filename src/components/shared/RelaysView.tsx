@@ -22,6 +22,7 @@ import { useEscapeToClose } from "../../hooks/useEscapeToClose";
 import { ChevronDown, ChevronRight, Trash2, X } from "lucide-react";
 import { tellPublish } from "../../lib/publishFeedback";
 import { shortNpub } from "../../lib/utils";
+import { currentAccount } from "../../lib/currentAccount";
 
 function statusColor(status: RelayHealthResult["status"]): string {
   switch (status) {
@@ -268,7 +269,9 @@ export function RelaysView() {
     setSharing(true);
     // The marker is cleared only for the list as it was when the share began: an add made meanwhile is still unshared.
     const shared = getStoredRelayUrls().join("\n");
-    const told = await tellPublish(() => publishRelayList(getStoredRelayUrls()), { done: "Relay list shared.", kept: "Your relays here are unchanged.", verb: "share your relay list" });
+    // Whose list it is, read before the await: it is signed with that account's key or not at all.
+    const me = currentAccount();
+    const told = await tellPublish(() => (me ? publishRelayList(me, getStoredRelayUrls()) : Promise.reject(new Error("Not logged in"))), { done: "Relay list shared.", kept: "Your relays here are unchanged.", verb: "share your relay list" });
     if (told.ok && getStoredRelayUrls().join("\n") === shared) markUnshared(false);
     setSharing(false);
   };

@@ -16,14 +16,15 @@ vi.mock("../../stores/user", () => ({
 }));
 vi.mock("../../hooks/useProfile", () => ({ useProfile: () => ({ name: "Me" }) }));
 vi.mock("../shared/LoginModal", () => ({ LoginModal: () => <div role="dialog">login</div> }));
-const published = vi.hoisted(() => ({ calls: [] as unknown[], fail: false }));
+const published = vi.hoisted(() => ({ calls: [] as unknown[], by: [] as string[], fail: false }));
 vi.mock("../../lib/nostr", async () => {
   const { articleTags } = await import("../../lib/nostr/articles");
   const event = (fields: Parameters<typeof articleTags>[0], pubkey: string) => ({ id: "ev", kind: 30023, pubkey, content: fields.content, created_at: 1_700_000_000, tags: articleTags(fields, 1_700_000_000_000) }) as unknown as NDKEvent;
   return {
     previewArticleEvent: event,
-    publishArticle: vi.fn(async (fields: Parameters<typeof articleTags>[0]) => {
+    publishArticle: vi.fn(async (fields: Parameters<typeof articleTags>[0], pubkey: string) => {
       published.calls.push(fields);
+      published.by.push(pubkey);
       if (published.fail) throw new Error("Not enough relays received the event (0 published, 1 required)");
       return { relayCount: 2, event: event(fields, "ab".repeat(32)) };
     }),
@@ -45,7 +46,7 @@ beforeEach(() => {
   useToastStore.setState({ toasts: [] });
   useUIStore.setState({ openArticle });
   openArticle.mockClear();
-  published.calls.length = 0; published.fail = false;
+  published.calls.length = 0; published.by.length = 0; published.fail = false;
 });
 afterEach(cleanup);
 
@@ -114,6 +115,8 @@ describe("ArticleEditor", () => {
       fireEvent.click(within(sheet).getByRole("button", { name: "Publish now" }));
       await waitFor(() => expect(published.calls).toHaveLength(1));
       expect(published.calls[0]).toMatchObject({ title: "On relays", tags: ["nostr", "vega"], dTag: undefined });
+      // As the account on screen: drafts belong to none.
+      expect(published.by).toEqual(["ab".repeat(32)]);
       expect((published.calls[0] as { summary: string }).summary.startsWith("Relays are where")).toBe(true);
       await waitFor(() => expect(openArticle).toHaveBeenCalledTimes(1));
       expect(openArticle.mock.calls[0][0]).toMatch(/^naddr1/);

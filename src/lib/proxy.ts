@@ -27,16 +27,47 @@ let proxySettingsPromise: Promise<ProxySettings> | null = null;
  * See https://github.com/hoornet/vega/issues/11.
  */
 export function remoteDnsProxyUrl(url: string): string {
-  const trimmed = url.trim();
-  const socks5 = "socks5://";
-  return trimmed.startsWith(socks5) ? `socks5h://${trimmed.slice(socks5.length)}` : trimmed;
+  // In any case: `SOCKS5://` is the same scheme to reqwest, and missed here
+  // it looked names up on this computer.
+  return url.trim().replace(/^socks5:\/\//i, "socks5h://");
 }
 
+/**
+ * Saved proxy settings that cannot be used: the file is damaged or cannot be
+ * read, or the proxy is on with an address that is not valid. Until December
+ * 2026 that was taken for "off", and someone on Tor went out in the open.
+ * Now nothing is sent: the webview was built with a proxy that leads nowhere
+ * (`webview_proxy_url` in lib.rs), and what goes out through here fails.
+ */
+export class ProxyUnusableError extends Error {
+  constructor(readonly reason: string) {
+    super("Vega can't use your saved proxy settings, so it isn't sending anything. Save them again in Settings, under Advanced.");
+    this.name = "ProxyUnusableError";
+  }
+}
+
+/**
+ * The saved proxy settings. Rejects with `ProxyUnusableError` when they
+ * cannot be used, never resolves to "off" for that. A rejection is not kept:
+ * the next call asks again.
+ */
 export function getProxySettings(): Promise<ProxySettings> {
   if (!proxySettingsPromise) {
-    proxySettingsPromise = invoke<ProxySettings>("get_proxy_settings")
-      .then((settings) => settings ?? { enabled: false, url: "" })
-      .catch(() => ({ enabled: false, url: "" }));
+    const asking = invoke<ProxySettings | null>("get_proxy_settings").then(
+      (settings) => {
+        // The backend always answers with settings or an error. Anything else
+        // is not "off" either.
+        if (typeof settings?.enabled !== "boolean" || typeof settings.url !== "string") {
+          throw new ProxyUnusableError("no proxy settings came back");
+        }
+        return settings;
+      },
+      (err: unknown) => { throw new ProxyUnusableError(String(err)); },
+    );
+    proxySettingsPromise = asking;
+    asking.catch(() => {
+      if (proxySettingsPromise === asking) proxySettingsPromise = null;
+    });
   }
   return proxySettingsPromise;
 }
@@ -47,9 +78,12 @@ export function refreshProxySettingsCache(): void {
 
 export async function fetchWithProxy(input: TauriFetchInput, init?: TauriFetchInit): Promise<Response> {
   const settings = await getProxySettings();
-  if (!settings.enabled || !settings.url.trim()) {
+  if (!settings.enabled) {
     return tauriFetch(input, init);
   }
+  // On with no address: the backend refuses to save or hand out such a
+  // setting, so this is only a guard. Never "no proxy".
+  if (!settings.url.trim()) throw new ProxyUnusableError("the proxy is on with no address");
 
   const proxiedInit: TauriFetchInitWithProxy = {
     ...(init ?? {}),

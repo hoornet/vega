@@ -3,6 +3,7 @@ import { getNDK, fetchWithTimeout, fetchFromRelay, heardFromNetwork, withTimeout
 import { fetchUserRelayList } from "./relays";
 import { relaysToAsk } from "./lists";
 import { recordFetchOutcome } from "./fetchTotals";
+import { signerFor, signAs } from "./signer";
 
 export interface ArticleFields {
   title: string;
@@ -54,13 +55,20 @@ export function previewArticleEvent(fields: ArticleFields, pubkey: string): NDKE
   return event;
 }
 
-export async function publishArticle(fields: ArticleFields): Promise<{ relayCount: number; event: NDKEvent }> {
-  const instance = getNDK();
-  if (!instance.signer) throw new Error("Not logged in");
-  const event = new NDKEvent(instance);
+/**
+ * Publish an article as `pubkey`, the account on screen when Publish was
+ * pressed: signed with that account's key and with that very signer, or not at
+ * all. Drafts belong to no account, and until December 2026 an article was
+ * signed with whatever key NDK held.
+ */
+export async function publishArticle(fields: ArticleFields, pubkey: string): Promise<{ relayCount: number; event: NDKEvent }> {
+  const signer = await signerFor(pubkey);
+  if (!signer) throw new Error("Vega does not have this account's key");
+  const event = new NDKEvent(getNDK());
   event.kind = 30023;
   event.content = fields.content;
   event.tags = articleTags(fields, Date.now());
+  await signAs(event, signer, pubkey);
   const relays = await publishToNetwork(event);
   return { relayCount: relays.size, event };
 }

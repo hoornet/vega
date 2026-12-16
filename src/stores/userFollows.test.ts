@@ -66,7 +66,8 @@ beforeEach(() => {
   state().logout();
   ndk.signer = {};
   useToastStore.setState({ toasts: [] });
-  publishMock.mockResolvedValue(undefined);
+  // Dated as the real one dates a list: now, or after the list it was built from.
+  publishMock.mockImplementation(async (_pubkey, base) => Math.max(Math.floor(Date.now() / 1000), base.createdAt + 1));
   loginAs(ME);
 });
 
@@ -170,7 +171,7 @@ describe("follow / unfollow", () => {
     await state().follow(C);
 
     expect(publishMock).toHaveBeenCalledTimes(1);
-    expect(publishMock).toHaveBeenCalledWith([...RICH_TAGS, ["p", C]], RICH_CONTENT);
+    expect(publishMock).toHaveBeenCalledWith(ME, expect.objectContaining({ content: RICH_CONTENT }), [...RICH_TAGS, ["p", C]]);
     expect(state().follows).toEqual([A, B, C]);
     expect(state().followsStatus).toBe("loaded");
   });
@@ -181,7 +182,7 @@ describe("follow / unfollow", () => {
 
     await state().unfollow(B);
 
-    expect(publishMock).toHaveBeenCalledWith([["p", A, "wss://relay.example", "alice"], ["t", "nostr"]], RICH_CONTENT);
+    expect(publishMock).toHaveBeenCalledWith(ME, expect.objectContaining({ content: RICH_CONTENT }), [["p", A, "wss://relay.example", "alice"], ["t", "nostr"]]);
     expect(state().follows).toEqual([A]);
   });
 
@@ -193,7 +194,7 @@ describe("follow / unfollow", () => {
 
     await state().follow(C);
 
-    expect(publishMock).toHaveBeenCalledWith([["p", A], ["p", B], ["p", C]], "");
+    expect(publishMock).toHaveBeenCalledWith(ME, expect.objectContaining({ content: "" }), [["p", A], ["p", B], ["p", C]]);
   });
 
   it("still works from the list loaded earlier when the relays are quiet now", async () => {
@@ -203,7 +204,7 @@ describe("follow / unfollow", () => {
 
     await state().follow(C);
 
-    expect(publishMock).toHaveBeenCalledWith([...RICH_TAGS, ["p", C]], RICH_CONTENT);
+    expect(publishMock).toHaveBeenCalledWith(ME, expect.objectContaining({ content: RICH_CONTENT }), [...RICH_TAGS, ["p", C]]);
   });
 
   it("prefers what we just published over a stale copy a relay still serves", async () => {
@@ -215,7 +216,7 @@ describe("follow / unfollow", () => {
     await state().follow(B);
     await state().follow(C);
 
-    expect(publishMock).toHaveBeenLastCalledWith([["p", A], ["p", B], ["p", C]], "");
+    expect(publishMock).toHaveBeenLastCalledWith(ME, expect.objectContaining({ content: "" }), [["p", A], ["p", B], ["p", C]]);
   });
 
   it("starts a list for an account the relays confirm has none", async () => {
@@ -224,7 +225,7 @@ describe("follow / unfollow", () => {
 
     await state().follow(A);
 
-    expect(publishMock).toHaveBeenCalledWith([["p", A]], "");
+    expect(publishMock).toHaveBeenCalledWith(ME, expect.objectContaining({ content: "" }), [["p", A]]);
     expect(state().follows).toEqual([A]);
   });
 
@@ -276,7 +277,7 @@ describe("follow / unfollow", () => {
     await Promise.all([first, second]);
 
     expect(publishMock).toHaveBeenCalledTimes(2);
-    expect(publishMock).toHaveBeenLastCalledWith([["p", A], ["p", B], ["p", C]], "");
+    expect(publishMock).toHaveBeenLastCalledWith(ME, expect.objectContaining({ content: "" }), [["p", A], ["p", B], ["p", C]]);
     expect(state().follows).toEqual([A, B, C]);
   });
 
@@ -287,7 +288,7 @@ describe("follow / unfollow", () => {
 
     await state().follow(A);
 
-    expect(publishMock).toHaveBeenCalledWith([["p", A]], "");
+    expect(publishMock).toHaveBeenCalledWith(ME, expect.objectContaining({ content: "" }), [["p", A]]);
   });
 
   it("does nothing without a signer", async () => {
@@ -350,6 +351,22 @@ describe("how a follow ended", () => {
     expect(toastMessages()).toEqual([]);
   });
 
+  // A sign-in that failed halfway can leave another account's key in hand.
+  // Signed with it, this list would have replaced that account's.
+  it("is failed, with the list and the copy kept here as they were, when the key in hand is not this account's", async () => {
+    fetchMock.mockResolvedValue(found(rich()));
+    await state().fetchFollows();
+    publishMock.mockResolvedValueOnce(null);
+
+    expect(await state().follow(C)).toBe("failed");
+
+    expect(publishMock).toHaveBeenCalledWith(ME, rich(), [...RICH_TAGS, ["p", C]]);
+    expect(state().follows).toEqual([A, B]);
+    expect(JSON.parse(localStorage.getItem(`wrystr_contact_list_${ME}`) ?? "null")).toEqual(rich());
+    expect(toastMessages().join(" ")).toMatch(/does not have this account's key.*nothing was changed/i);
+  });
+
+
   // Queued behind another change, and the account changed before its turn.
   it("is dropped when the account changed while it waited its turn", async () => {
     fetchMock.mockResolvedValue(found({ tags: [["p", A]], content: "", createdAt: 100 }));
@@ -359,7 +376,7 @@ describe("how a follow ended", () => {
     loginAs(OTHER);
     const outcomes = await Promise.all([first, second]);
     expect(outcomes[1]).toBe("dropped");
-    expect(publishMock).not.toHaveBeenCalledWith(expect.arrayContaining([["p", C]]), expect.anything());
+    expect(publishMock).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.arrayContaining([["p", C]]));
   });
 
   // The publish failed after the account changed. The list on screen is the
@@ -447,7 +464,7 @@ describe("the contact list this device remembers", () => {
 
     await state().follow(C);
 
-    expect(publishMock).toHaveBeenCalledWith([...RICH_TAGS, ["p", C]], RICH_CONTENT);
+    expect(publishMock).toHaveBeenCalledWith(ME, expect.objectContaining({ content: RICH_CONTENT }), [...RICH_TAGS, ["p", C]]);
   });
 
   it("is kept, and republished on the next change, when the relays have lost the list", async () => {
@@ -460,7 +477,7 @@ describe("the contact list this device remembers", () => {
     expect(state().follows).toEqual([A, B]);
     await state().follow(C);
 
-    expect(publishMock).toHaveBeenCalledWith([...RICH_TAGS, ["p", C]], RICH_CONTENT);
+    expect(publishMock).toHaveBeenCalledWith(ME, expect.objectContaining({ content: RICH_CONTENT }), [...RICH_TAGS, ["p", C]]);
   });
 
   it("gives way to a newer list from the relays", async () => {
@@ -524,3 +541,45 @@ function contactPubkeysOf(raw: string | null): string[] {
   return tags.filter((t) => t[0] === "p").map((t) => t[1]);
 }
 
+describe("the date a follow list goes out with", () => {
+  const cached = () => JSON.parse(localStorage.getItem(`wrystr_contact_list_${ME}`) ?? "null");
+
+  it("is built from the list the relays hold, which the publish dates it after", async () => {
+    fetchMock.mockResolvedValue(found(rich(100)));
+    await state().fetchFollows();
+    await state().follow(C);
+    expect(publishMock).toHaveBeenCalledWith(ME, rich(100), [...RICH_TAGS, ["p", C]]);
+  });
+
+  it("starts from an empty list dated zero for an account the relays confirm has none", async () => {
+    fetchMock.mockResolvedValue(NONE);
+    await state().fetchFollows();
+    await state().follow(A);
+    expect(publishMock).toHaveBeenCalledWith(ME, { tags: [], content: "", createdAt: 0 }, [["p", A]]);
+  });
+
+  // The copy kept here is what the next read is compared with. Dated with the
+  // clock instead, a list made on a computer whose clock runs ahead looked
+  // newer than the change made on top of it.
+  it("is the date the copy kept here carries", async () => {
+    fetchMock.mockResolvedValue(found(rich()));
+    await state().fetchFollows();
+    publishMock.mockResolvedValueOnce(4242);
+    await state().follow(C);
+    expect(cached()).toEqual({ tags: [...RICH_TAGS, ["p", C]], content: RICH_CONTENT, createdAt: 4242 });
+  });
+
+  // Relays keep the newest list, and of two with one date the one with the
+  // lower id: the second of two changes in one second could be the one lost.
+  it("moves on with each change, also within one second", async () => {
+    fetchMock.mockResolvedValue(found(rich()));
+    await state().fetchFollows();
+    await state().follow(C);
+    await state().unfollow(B);
+    const [first, second] = publishMock.mock.calls;
+    expect(second[1].createdAt).toBeGreaterThan(first[1].createdAt);
+    const firstDate = await publishMock.mock.results[0].value;
+    expect(second[1].createdAt).toBe(firstDate);
+    expect(cached().createdAt).toBe(firstDate + 1);
+  });
+});

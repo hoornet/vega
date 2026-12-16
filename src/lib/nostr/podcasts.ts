@@ -1,4 +1,5 @@
 import { NDKEvent, NDKFilter, NDKKind } from "@nostr-dev-kit/ndk";
+import { signAs } from "./signer";
 import { getNDK, fetchFromRelay, builtInRelayTest, publishToNetwork } from "./core";
 import { relaysToAsk } from "./social";
 import type { PodcastShow } from "../../types/podcast";
@@ -120,7 +121,7 @@ export async function publishPodcastList(shows: PodcastShow[], pubkey: string): 
     ["d", D_TAG],
     ...shows.map((s) => ["r", s.feedUrl]),
   ];
-  await event.sign(signer);
+  await signAs(event, signer, pubkey);
   await publishToNetwork(event);
   return true;
 }

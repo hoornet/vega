@@ -19,6 +19,8 @@ import { isDiagLogEnabled, setDiagLogEnabled, getDiagLogPath } from "../../lib/f
 import { useProfile } from "../../hooks/useProfile";
 import { nameOf } from "../../lib/utils";
 import { refreshProxySettingsCache, type ProxySettings } from "../../lib/proxy";
+import { PROXY_UNUSABLE_TOAST, PROXY_UNUSABLE_MESSAGE } from "../../lib/proxyWarning";
+import { useToastStore } from "../../stores/toast";
 import { NWCWizard } from "./NWCWizard";
 import { StartAtLoginSection } from "./StartAtLoginSection";
 import { AssistantSection } from "./AssistantSection";
@@ -521,6 +523,10 @@ function ProxySection() {
   const [initial, setInitial] = useState<ProxySettings>({ enabled: false, url: "" });
   const [status, setStatus] = useState<"loading" | "idle" | "saving" | "saved" | "error">("loading");
   const [error, setError] = useState<string | null>(null);
+  // The saved settings could not be used (a damaged file, or on with an address that is not
+  // valid). Vega is connecting to nothing until they are saved again, so Save is offered even
+  // with nothing changed: "off" may be exactly what someone wants to save.
+  const [unusable, setUnusable] = useState(false);
 
   useEffect(() => {
     invoke<ProxySettings>("get_proxy_settings")
@@ -529,9 +535,9 @@ function ProxySection() {
         setInitial(loaded);
         setStatus("idle");
       })
-      .catch((err) => {
-        setError(String(err));
-        setStatus("error");
+      .catch(() => {
+        setUnusable(true);
+        setStatus("idle");
       });
   }, []);
 
@@ -552,6 +558,8 @@ function ProxySection() {
       refreshProxySettingsCache();
       setSettings(next);
       setInitial(next);
+      setUnusable(false);
+      useToastStore.getState().removeByKey(PROXY_UNUSABLE_TOAST);
       setStatus("saved");
     } catch (err) {
       setError(String(err));
@@ -594,7 +602,7 @@ function ProxySection() {
           disabled={!settings.enabled || status === "loading"}
           className="flex-1 bg-bg border border-border-strong px-3 py-1.5 text-text text-ui focus:outline-none focus:border-accent placeholder:text-text-dim disabled:opacity-50 disabled:cursor-not-allowed font-mono rounded-lg"
         />
-        <Button onClick={saveSettings} disabled={status === "loading" || !!validationError || !dirty} busy={status === "saving"}>
+        <Button onClick={saveSettings} disabled={status === "loading" || !!validationError || (!dirty && !unusable)} busy={status === "saving"}>
           {status === "saving" ? "Saving…" : "Save"}
         </Button>
       </div>
@@ -605,6 +613,11 @@ function ProxySection() {
       <p className="text-warning text-caption mt-1 ml-12 leading-relaxed">
         Not fully private yet. Your network provider may still see which relays you look up, even with the proxy on. Uploads, link previews and update checks are covered.
       </p>
+      {unusable && (
+        <p role="alert" className="text-danger text-caption mt-1 ml-12">
+          {PROXY_UNUSABLE_MESSAGE}
+        </p>
+      )}
       {(error || validationError) && (
         <p className="text-danger text-caption mt-1 ml-12">{error ?? validationError}</p>
       )}

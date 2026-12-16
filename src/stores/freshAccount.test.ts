@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // left a new account with "Couldn't reach your relays" for good. So the flow
 // tells the store, and the store holds the empty list as its base.
 
-const publishContactList = vi.hoisted(() => vi.fn(async () => {}));
+const publishContactList = vi.hoisted(() => vi.fn(async () => 1));
 const fetchContactList = vi.hoisted(() => vi.fn(async () => ({ status: "unknown" as const })));
 const ndk = vi.hoisted(() => ({ signer: {} as unknown, pool: { relays: new Map() } }));
 vi.mock("../lib/nostr", () => ({
@@ -60,7 +60,7 @@ describe("a key made here", () => {
     state().adoptEmptyContactList(NEW);
     const outcome = await state().follow(CAROL);
     expect(outcome).toBe("done");
-    expect(publishContactList).toHaveBeenCalledWith([["p", CAROL]], "");
+    expect(publishContactList).toHaveBeenCalledWith(NEW, { tags: [], content: "", createdAt: 0 }, [["p", CAROL]]);
     expect(state().follows).toEqual([CAROL]);
     expect(useToastStore.getState().toasts.filter((t) => t.type === "error")).toEqual([]);
   });

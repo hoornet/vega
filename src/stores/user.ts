@@ -1258,26 +1258,44 @@ async function applyFollowChange(me: string, change: { add: string } | { remove:
     return "failed";
   }
 
-  const tags = nextContactTags(base?.tags ?? [], change);
-  const content = base?.content ?? "";
-  const next: ContactListSnapshot = { tags, content, createdAt: Math.floor(Date.now() / 1000) };
+  // A first list is built from an empty one dated zero, as a new account's is
+  // (`adoptEmptyContactList`), so any list a relay turns up is newer.
+  const from: ContactListSnapshot = base ?? { tags: [], content: "", createdAt: 0 };
+  const tags = nextContactTags(from.tags, change);
+  // Dated as the list will go out (after the one it was built from), until
+  // the publish says what the date was.
+  const next: ContactListSnapshot = { tags, content: from.content, createdAt: Math.max(Math.floor(Date.now() / 1000), from.createdAt + 1) };
   _contactBase = { pubkey: me, list: next };
   set({ follows: contactPubkeys(tags), followsStatus: "loaded" });
 
+  // Back to the list as the relays have it, which may itself be newer than
+  // what this device knew before the attempt.
+  const putBack = (message: string): FollowOutcome => {
+    _contactBase = base ? { pubkey: me, list: base } : null;
+    if (base) saveCachedContactList(me, base);
+    set({ follows: base ? contactPubkeys(base.tags) : [], followsStatus: "loaded" });
+    useToastStore.getState().addToast(message, "error");
+    return "failed";
+  };
+
   try {
-    await publishContactList(tags, content);
-    saveCachedContactList(me, next);
+    const date = await publishContactList(me, from, tags);
+    // The key in hand is not this account's: nothing went out. Signed anyway,
+    // this list would have replaced that other account's.
+    if (date === null) {
+      if (get().pubkey !== me) return "dropped";
+      return putBack("Couldn't publish your follow list: Vega does not have this account's key right now. Nothing was changed.");
+    }
+    // The copy kept here carries the date the relays have, or the next read
+    // compares against a date the list never had.
+    const sent: ContactListSnapshot = { ...next, createdAt: date };
+    if (_contactBase?.pubkey === me && _contactBase.list === next) _contactBase = { pubkey: me, list: sent };
+    saveCachedContactList(me, sent);
     return "done";
   } catch {
     // The account changed while it was on its way: not the new account's
     // list to put back, and not its failure to hear.
     if (get().pubkey !== me) return "dropped";
-    // Back to the list as the relays have it, which may itself be newer than
-    // what this device knew before the attempt.
-    _contactBase = base ? { pubkey: me, list: base } : null;
-    if (base) saveCachedContactList(me, base);
-    set({ follows: base ? contactPubkeys(base.tags) : [], followsStatus: "loaded" });
-    useToastStore.getState().addToast("Couldn't publish your follow list. Nothing was changed.", "error");
-    return "failed";
+    return putBack("Couldn't publish your follow list. Nothing was changed.");
   }
 }

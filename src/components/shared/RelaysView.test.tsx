@@ -29,6 +29,9 @@ import { useRelayHealthStore } from "../../stores/relayHealth";
 import { useToastStore } from "../../stores/toast";
 import { useRelayListShare } from "../../stores/relayListShare";
 import type { RelayHealthResult } from "../../lib/nostr/relayHealth";
+import { setCurrentAccount } from "../../lib/currentAccount";
+
+const ME = "ab".repeat(32);
 
 const result = (url: string, status: RelayHealthResult["status"], name?: string): RelayHealthResult =>
   ({ url, status, latencyMs: status === "offline" ? null : 120, checkedAt: 1_700_000_000_000, nip11: name ? { name } : null, error: null }) as unknown as RelayHealthResult;
@@ -158,6 +161,7 @@ describe("RelaysView", () => {
   });
 
   it("shares the list under a name that says what it does, and marks it unshared after a change", async () => {
+    setCurrentAccount(ME);
     render(<RelaysView />);
     expect(screen.getByText(/Tells other apps and people where to find your posts/)).toBeTruthy();
     expect(screen.queryByText("not shared yet")).toBeNull();
@@ -170,9 +174,22 @@ describe("RelaysView", () => {
     expect(share.contains(marker)).toBe(false);
     expect(share.getAttribute("aria-describedby")).toBe(marker.id);
     fireEvent.click(share);
-    await vi.waitFor(() => expect(nostr.publishRelayList).toHaveBeenCalled());
+    // As the account signed in when it was pressed: signed with that account's key or not at all.
+    await vi.waitFor(() => expect(nostr.publishRelayList).toHaveBeenCalledWith(ME, pool.stored));
     await vi.waitFor(() => expect(screen.queryByText("not shared yet")).toBeNull());
     expect(localStorage.getItem("wrystr_relay_list_unshared")).toBeNull();
+  });
+
+  it("shares nothing, and keeps the list marked unshared, with no account signed in", async () => {
+    setCurrentAccount(null);
+    render(<RelaysView />);
+    fireEvent.change(screen.getByRole("textbox", { name: "Relay address" }), { target: { value: "wss://new.example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    const share = screen.getByRole("button", { name: "Share my relay list" });
+    fireEvent.click(share);
+    await vi.waitFor(() => expect(share.getAttribute("aria-busy")).not.toBe("true"));
+    expect(nostr.publishRelayList).not.toHaveBeenCalled();
+    expect(screen.getByText("not shared yet")).toBeTruthy();
   });
 
   it("says why Discover is unavailable, true to the follow list's state", () => {
