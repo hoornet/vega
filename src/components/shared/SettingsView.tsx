@@ -22,6 +22,7 @@ import { refreshProxySettingsCache, type ProxySettings } from "../../lib/proxy";
 import { NWCWizard } from "./NWCWizard";
 import { StartAtLoginSection } from "./StartAtLoginSection";
 import { AssistantSection } from "./AssistantSection";
+import { MediaServersSection } from "./MediaServersSection";
 import { getNotificationSettings, saveNotificationSettings, ensurePermission } from "../../lib/notifications";
 import { ViewHeader } from "./ViewHeader";
 import { Switch } from "./Switch";
@@ -884,6 +885,7 @@ export function SettingsView() {
           </Group>
           <Group id="account" title="Account">
             <IdentitySection />
+            <MediaServersSection key={`media-${pubkey ?? "none"}`} />
             <ExportSection />
             <RemoveAccountSection key={pubkey ?? "none"} />
           </Group>

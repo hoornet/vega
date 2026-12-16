@@ -22,12 +22,16 @@ export interface ContactListSnapshot {
 }
 
 export type ContactListResult =
-  /** The newest contact list any relay returned. */
-  | { status: "found"; list: ContactListSnapshot }
+  /** The newest contact list any relay returned. `partly` when some relay never answered: it may hold a newer one. */
+  | { status: "found"; list: ContactListSnapshot; partly?: true }
   /** Every relay we asked answered, and none has a contact list for this key. */
   | { status: "none" }
-  /** At least one relay never answered and none returned a list: we cannot say. */
-  | { status: "unknown" };
+  /**
+   * At least one relay never answered and none returned a list: we cannot say.
+   * `partly` when another relay did answer, that it has none. Never enough to
+   * publish over; enough for a question where being wrong loses nothing.
+   */
+  | { status: "unknown"; partly?: true };
 
 /** What one relay did with our request for the contact list. */
 export interface RelayContactAnswer {
@@ -71,11 +75,11 @@ export function newerContactList(
 export function summarizeContactAnswers(answers: RelayContactAnswer[]): ContactListResult {
   let newest: ContactListSnapshot | null = null;
   for (const a of answers) for (const l of a.lists) newest = newerContactList(newest, l);
-  if (newest) return { status: "found", list: newest };
-
   const remote = answers.filter((a) => !a.local);
-  if (remote.length > 0 && remote.every((a) => a.answered)) return { status: "none" };
-  return { status: "unknown" };
+  const everyone = remote.length > 0 && remote.every((a) => a.answered);
+  if (newest) return everyone ? { status: "found", list: newest } : { status: "found", list: newest, partly: true };
+  if (everyone) return { status: "none" };
+  return remote.some((a) => a.answered) ? { status: "unknown", partly: true } : { status: "unknown" };
 }
 
 /**

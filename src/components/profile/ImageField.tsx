@@ -1,11 +1,14 @@
 import { useState, useRef } from "react";
-import { uploadImage } from "../../lib/upload";
+import { uploadImage, uploadProblem } from "../../lib/upload";
+import { currentAccount } from "../../lib/currentAccount";
 import { Button } from "../shared/Button";
 
 export function ImageField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  /** Who opened the file picker: another account can be signed in when it closes. */
+  const pickedBy = useRef<string | null>(null);
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -18,10 +21,10 @@ export function ImageField({ label, value, onChange }: { label: string; value: s
     setUploading(true);
     setUploadError(null);
     try {
-      const url = await uploadImage(file);
+      const url = await uploadImage(file, pickedBy.current);
       onChange(url);
     } catch (err) {
-      setUploadError(String(err));
+      setUploadError(uploadProblem(err));
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -39,7 +42,7 @@ export function ImageField({ label, value, onChange }: { label: string; value: s
           className="flex-1 bg-bg border border-border-strong px-3 py-1.5 text-text text-ui focus:outline-none focus:border-accent rounded-lg"
           style={{ WebkitUserSelect: "text", userSelect: "text" } as React.CSSProperties}
         />
-        <Button onClick={() => fileRef.current?.click()} busy={uploading} title="Upload from your computer">
+        <Button onClick={() => { pickedBy.current = currentAccount(); fileRef.current?.click(); }} busy={uploading} title="Upload from your computer">
           {uploading ? "Uploading…" : "Upload"}
         </Button>
       </div>

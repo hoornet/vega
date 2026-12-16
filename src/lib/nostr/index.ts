@@ -18,3 +18,4 @@ export { verifyReputation } from "./vertex";
 export type { ReputationResult, ReputationEntry } from "./vertex";
 export { fetchReplaceableList, publishReplaceableList, relaysToAsk, type ListResult } from "./lists";
 export { fetchLinkedEvent, safeHintRelays, MAX_HINT_RELAYS } from "./links";
+export { blossomUploadAuth, nip98PostAuth } from "./uploadAuth";
