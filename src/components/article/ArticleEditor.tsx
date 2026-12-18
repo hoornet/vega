@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef, useCallback, useMemo, type ChangeEvent, type ClipboardEvent, type DragEvent } from "react";
-import { publishArticle, previewArticleEvent, type ArticleFields } from "../../lib/nostr";
+import { useState, useEffect, useRef, useCallback, useMemo, useId, type ChangeEvent, type ClipboardEvent, type DragEvent } from "react";
+import { publishArticle, previewArticleEvent, editRefusal, type ArticleFields } from "../../lib/nostr";
 import { useUIStore } from "../../stores/ui";
 import { useToastStore } from "../../stores/toast";
 import { explainPublishError } from "../../lib/publishErrors";
@@ -21,7 +21,8 @@ import { MODAL_SELECTOR } from "../../lib/escapeKey";
 import { ArticleBody } from "./ArticleBody";
 import { ArticleCard } from "./ArticleCard";
 import { articleNaddr, cardSummary, plainWords, readingMinutes } from "../../lib/article";
-import { timeAgo } from "../../lib/utils";
+import { nameOf, timeAgo } from "../../lib/utils";
+import { useProfile } from "../../hooks/useProfile";
 
 // The article editor, rebuilt after the October 2026 UI review. It was a form:
 // 14px monospace across the full window, a toolbar strip between the title
@@ -127,8 +128,12 @@ function DraftEditor({ draft, onDrafts }: { draft: ArticleDraft | null; onDrafts
   // every save would update a draft that no longer exists while the status
   // said "saved just now".
   const draftId = useRef<string | null>(draft?.id ?? null);
+  // What makes the draft an edit, kept so a draft that disappears under the
+  // editor comes back as the same edit, not as a new article any account may publish.
+  const edit = useRef<Pick<ArticleDraft, "dTag" | "publishedAt" | "author">>({ dTag: draft?.dTag, publishedAt: draft?.publishedAt, author: draft?.author });
   useEffect(() => {
     if (!draft) { draftId.current = null; return; }
+    edit.current = { dTag: draft.dTag, publishedAt: draft.publishedAt, author: draft.author };
     if (draft.id === draftId.current) return;
     draftId.current = draft.id;
     setFields({ title: draft.title, content: draft.content, summary: draft.summary, image: draft.image, tags: draft.tags });
@@ -147,7 +152,7 @@ function DraftEditor({ draft, onDrafts }: { draft: ArticleDraft | null; onDrafts
     const store = useDraftStore.getState();
     const id = draftId.current;
     if (id && store.drafts.some((d) => d.id === id)) store.updateDraft(id, f);
-    else if (!isEmptyDraft(f)) draftId.current = store.createDraft(f);
+    else if (!isEmptyDraft(f)) draftId.current = store.createDraft({ ...f, ...edit.current });
     else { draftId.current = null; return; }
     setLastSaved(Date.now());
   }, []);
@@ -196,6 +201,9 @@ function DraftEditor({ draft, onDrafts }: { draft: ArticleDraft | null; onDrafts
   const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0;
   const canPublish = title.trim().length > 0 && content.trim().length > 0;
   const editing = !!draft?.dTag;
+  // An update goes out only as the account that wrote the article. Said in the
+  // sheet before the press; publishArticle refuses it as well.
+  const refusal = editing && canSign ? editRefusal({ dTag: draft?.dTag, author: draft?.author }, own) : null;
 
   // The summary is what the card shows, so an article never goes out without
   // one: the start of the body stands in when the writer gave none. Shown in
@@ -203,7 +211,7 @@ function DraftEditor({ draft, onDrafts }: { draft: ArticleDraft | null; onDrafts
   const derivedSummary = cardSummary("", content, title);
   const publishFields = (): ArticleFields => ({
     title: title.trim(), content: content.trim(), summary: summary.trim() || derivedSummary || undefined, image: image.trim() || undefined,
-    tags: splitTags(tags), dTag: draft?.dTag, publishedAt: draft?.publishedAt,
+    tags: splitTags(tags), dTag: draft?.dTag, publishedAt: draft?.publishedAt, author: draft?.author,
   });
 
   const handlePublish = async () => {
@@ -370,6 +378,8 @@ function DraftEditor({ draft, onDrafts }: { draft: ArticleDraft | null; onDrafts
           derivedSummary={derivedSummary}
           own={own}
           editing={editing}
+          refusal={refusal}
+          author={draft?.author}
           canSign={canSign}
           canPublish={canPublish}
           publishing={publishing}
@@ -393,6 +403,10 @@ interface SheetProps {
   derivedSummary: string;
   own: string;
   editing: boolean;
+  /** Why this update cannot go out from the account on screen, if it cannot. */
+  refusal: ReturnType<typeof editRefusal>;
+  /** Who wrote the article an update replaces. */
+  author?: string;
   canSign: boolean;
   canPublish: boolean;
   publishing: boolean;
@@ -414,12 +428,13 @@ interface SheetProps {
 /** A cover address worth asking for: typing one feeds "h", "ht", "htt" to the card otherwise. */
 const looksLikeUrl = (s: string) => /^https?:\/\/[^\s/]+\.[^\s]+$/.test(s.trim());
 
-function PublishSheet({ fields, derivedSummary, own, editing, canSign, canPublish, publishing, uploading, error, onChange, onPickCover, onPublish, onSignIn, onClose }: SheetProps) {
+function PublishSheet({ fields, derivedSummary, own, editing, refusal, author, canSign, canPublish, publishing, uploading, error, onChange, onPickCover, onPublish, onSignIn, onClose }: SheetProps) {
   const preview = useMemo(() => previewArticleEvent({
     title: fields.title.trim() || "Untitled", content: fields.content, summary: fields.summary.trim() || undefined,
     image: looksLikeUrl(fields.image) ? fields.image.trim() : undefined, tags: splitTags(fields.tags),
   }, own), [fields, own]);
   const chips = splitTags(fields.tags);
+  const refusedId = useId();
   // Read-only while the article is on its way: an edit made then was lost with the draft.
   const field = `w-full bg-bg border border-border-strong px-3 py-2 text-text text-ui rounded-lg focus:outline-none focus:border-accent placeholder:text-text-dim ${publishing ? "opacity-70" : ""}`;
 
@@ -454,11 +469,18 @@ function PublishSheet({ fields, derivedSummary, own, editing, canSign, canPublis
             </div>
           )}
         </div>
+        {refusal && (
+          <p id={refusedId} role="status" className="text-body text-text break-words">
+            {refusal === "other-account" && author
+              ? <>This updates an article by <AccountName pubkey={author} />. Switch to that account to publish it.</>
+              : "Vega doesn't know which account wrote this article. Signed in as that account, open the article and choose Edit, and the update can be published from there."}
+          </p>
+        )}
         {error && <div role="alert" className="text-danger text-body">{error}</div>}
         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
           <Button variant="ghost" onClick={onClose}>Save details</Button>
           {canSign ? (
-            <Button variant="primary" onClick={onPublish} disabled={!canPublish && !publishing} busy={publishing}>{editing ? "Publish update" : "Publish now"}</Button>
+            <Button variant="primary" onClick={onPublish} disabled={(!canPublish || !!refusal) && !publishing} busy={publishing} aria-describedby={refusal ? refusedId : undefined}>{editing ? "Publish update" : "Publish now"}</Button>
           ) : (
             <Button variant="primary" onClick={onSignIn}>Sign in to publish</Button>
           )}
@@ -466,6 +488,10 @@ function PublishSheet({ fields, derivedSummary, own, editing, canSign, canPublis
       </div>
     </Dialog>
   );
+}
+
+function AccountName({ pubkey }: { pubkey: string }) {
+  return <>{nameOf(useProfile(pubkey), pubkey)}</>;
 }
 
 /** The drafts, when there are any and none is open. */

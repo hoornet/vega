@@ -121,4 +121,24 @@ describe("publishArticle", () => {
     expect(core.publishToNetwork).not.toHaveBeenCalled();
     sign.mockRestore();
   });
+
+  it("publishes an update as the account that wrote the article, at its address", async () => {
+    const { event } = await publishArticle({ ...fields, dTag: "on-relays-1", publishedAt: 1_600_000_000, author: mine.pubkey }, mine.pubkey);
+    expect(event.pubkey).toBe(mine.pubkey);
+    expect(event.verifySignature(false)).toBe(true);
+    expect(event.tags).toContainEqual(["d", "on-relays-1"]);
+    expect(sent()).toBe(event);
+  });
+
+  it("refuses an update to another account's article, or one that does not say whose, before a signer sees it", async () => {
+    const sign = vi.spyOn(mine, "sign");
+    const asked = vi.spyOn(mine, "user");
+    await expect(publishArticle({ ...fields, dTag: "on-relays-1", author: other.pubkey }, mine.pubkey)).rejects.toThrow("another account's article");
+    await expect(publishArticle({ ...fields, dTag: "on-relays-1" }, mine.pubkey)).rejects.toThrow("Vega does not know which account wrote this article");
+    expect(sign).not.toHaveBeenCalled();
+    expect(asked).not.toHaveBeenCalled();
+    expect(core.publishToNetwork).not.toHaveBeenCalled();
+    sign.mockRestore();
+    asked.mockRestore();
+  });
 });

@@ -37,6 +37,7 @@ vi.mock("./ArticleCard", () => ({ ArticleCard: ({ event }: { event: NDKEvent }) 
 import { ArticleView } from "./ArticleView";
 import { useUIStore } from "../../stores/ui";
 import { hasUnsentText } from "../../lib/unsentText";
+import { useDraftStore } from "../../stores/drafts";
 
 const article = (d: string, tags: string[][], content: string) =>
   ({ id: `id-${d}`, kind: 30023, pubkey: "writer", content, created_at: 1_700_000_000, tags: [["d", d], ...tags] }) as unknown as NDKEvent;
@@ -77,6 +78,62 @@ describe("ArticleView", () => {
     for (const name of ["Save to reading list", "Zap Writer", "Repost", "Comment", "Copy link"]) {
       expect(screen.getAllByRole("button", { name }).length).toBeGreaterThanOrEqual(1);
     }
+  });
+
+  describe("Edit", () => {
+    beforeEach(() => {
+      signer.pubkey = "writer";
+      localStorage.clear();
+      useDraftStore.setState({ drafts: [], activeDraftId: null });
+      useUIStore.setState({ setView: vi.fn() });
+    });
+    const draftsNow = () => useDraftStore.getState().drafts;
+
+    it("makes a draft that says whose article it is", () => {
+      open(MAIN);
+      fireEvent.click(screen.getByRole("button", { name: "Edit article" }));
+      expect(draftsNow()).toHaveLength(1);
+      expect(draftsNow()[0]).toMatchObject({ dTag: "post", author: "writer", title: "On relays" });
+    });
+
+    it("returns to an edit draft from before drafts said whose they were, and says it now", () => {
+      const id = useDraftStore.getState().createDraft({ title: "Half done", content: "x", dTag: "post", publishedAt: 1_700_000_000 });
+      useDraftStore.getState().setActiveDraft(null);
+      open(MAIN);
+      fireEvent.click(screen.getByRole("button", { name: "Edit article" }));
+      expect(draftsNow()).toHaveLength(1);
+      expect(draftsNow()[0]).toMatchObject({ id, author: "writer", title: "Half done" });
+      expect(useDraftStore.getState().activeDraftId).toBe(id);
+    });
+
+    it("leaves an edit draft from before then alone when its first publication date is another article's", () => {
+      // Another account's article at the same d tag: a d tag is unique per writer only.
+      const id = useDraftStore.getState().createDraft({ title: "Someone else's", content: "x", dTag: "post", publishedAt: 1_600_000_000 });
+      open(MAIN);
+      fireEvent.click(screen.getByRole("button", { name: "Edit article" }));
+      expect(draftsNow()).toHaveLength(2);
+      expect(draftsNow().find((d) => d.id === id)?.author).toBeUndefined();
+      expect(draftsNow().find((d) => d.author === "writer")?.title).toBe("On relays");
+    });
+
+    it("prefers the writer's own edit draft to one from before drafts said whose they were", () => {
+      useDraftStore.getState().createDraft({ title: "Old", content: "x", dTag: "post", publishedAt: 1_700_000_000 });
+      const own = useDraftStore.getState().createDraft({ title: "Mine", content: "x", dTag: "post", publishedAt: 1_700_000_000, author: "writer" });
+      useDraftStore.getState().setActiveDraft(null);
+      open(MAIN);
+      fireEvent.click(screen.getByRole("button", { name: "Edit article" }));
+      expect(useDraftStore.getState().activeDraftId).toBe(own);
+      expect(draftsNow().filter((d) => d.author === "writer")).toHaveLength(1);
+    });
+
+    it("does not take over another account's edit draft with the same address", () => {
+      useDraftStore.getState().createDraft({ title: "Theirs", content: "x", dTag: "post", author: "someone" });
+      open(MAIN);
+      fireEvent.click(screen.getByRole("button", { name: "Edit article" }));
+      expect(draftsNow()).toHaveLength(2);
+      expect(draftsNow().find((d) => d.author === "someone")?.title).toBe("Theirs");
+      expect(draftsNow().find((d) => d.author === "writer")?.title).toBe("On relays");
+    });
   });
 
   it("offers a read-only account only the link", () => {

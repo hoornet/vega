@@ -2,7 +2,7 @@ export { getNDK, getNDKUptimeMs, connectToRelays, ensureConnected, resetNDK, get
 export { fetchGlobalFeed, fetchMediaFeed, fetchFollowFeed, fetchUserNotes, fetchUserNotesNIP65, fetchNoteById, fetchReplies, publishNote, publishReply, publishRepost, publishQuote, fetchHashtagFeed, fetchThreadEvents, fetchAncestors } from "./notes";
 export type { ProfileFields, ProfileRead } from "./social";
 export { publishProfile, publishContactList, fetchContactList, fetchProfile, fetchProfileFromEachRelay, fetchProfiles, fetchFollowSuggestions, fetchMentions, fetchFollowers, fetchNewFollowers } from "./social";
-export { publishArticle, previewArticleEvent, articleTags, articleSlug, type ArticleFields, fetchArticle, fetchAuthorArticles, fetchArticleFeed, searchArticles, fetchByAddr } from "./articles";
+export { publishArticle, previewArticleEvent, editRefusal, articleTags, articleSlug, type ArticleFields, fetchArticle, fetchAuthorArticles, fetchArticleFeed, searchArticles, fetchByAddr } from "./articles";
 export { publishReaction, fetchReplyCount, fetchZapCount, fetchReactions, groupReactions, fetchBatchEngagement, fetchZapsReceived, fetchZapsSent } from "./engagement";
 export type { GroupedReactions, BatchEngagement } from "./engagement";
 export { fetchDMConversations, fetchDMThread, fetchNewDMs, sendDM, decryptDM } from "./dms";

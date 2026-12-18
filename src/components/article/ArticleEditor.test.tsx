@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, cleanup, waitFor, within } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor, within, act } from "@testing-library/react";
 import type { NDKEvent } from "@nostr-dev-kit/ndk";
 
 // The editor after the October 2026 UI review: a page, not a form; a publish
@@ -10,18 +10,20 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-fs", () => ({ readFile: vi.fn() }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setFullscreen: async () => {} }) }));
 vi.mock("../../lib/upload", () => ({ uploadBytes: vi.fn(), uploadImage: vi.fn() }));
+const account = vi.hoisted(() => ({ pubkey: "ab".repeat(32) }));
 vi.mock("../../stores/user", () => ({
   useCanSign: () => true,
-  useUserStore: <T,>(pick: (s: { pubkey: string; follows: string[]; followsStatus: string }) => T) => pick({ pubkey: "ab".repeat(32), follows: [], followsStatus: "loaded" }),
+  useUserStore: <T,>(pick: (s: { pubkey: string; follows: string[]; followsStatus: string }) => T) => pick({ pubkey: account.pubkey, follows: [], followsStatus: "loaded" }),
 }));
-vi.mock("../../hooks/useProfile", () => ({ useProfile: () => ({ name: "Me" }) }));
+vi.mock("../../hooks/useProfile", () => ({ useProfile: (pk: string) => ({ name: pk === "cd".repeat(32) ? "Other" : "Me" }) }));
 vi.mock("../shared/LoginModal", () => ({ LoginModal: () => <div role="dialog">login</div> }));
 const published = vi.hoisted(() => ({ calls: [] as unknown[], by: [] as string[], fail: false }));
 vi.mock("../../lib/nostr", async () => {
-  const { articleTags } = await import("../../lib/nostr/articles");
+  const { articleTags, editRefusal } = await import("../../lib/nostr/articles");
   const event = (fields: Parameters<typeof articleTags>[0], pubkey: string) => ({ id: "ev", kind: 30023, pubkey, content: fields.content, created_at: 1_700_000_000, tags: articleTags(fields, 1_700_000_000_000) }) as unknown as NDKEvent;
   return {
     previewArticleEvent: event,
+    editRefusal,
     publishArticle: vi.fn(async (fields: Parameters<typeof articleTags>[0], pubkey: string) => {
       published.calls.push(fields);
       published.by.push(pubkey);
@@ -47,6 +49,7 @@ beforeEach(() => {
   useUIStore.setState({ openArticle });
   openArticle.mockClear();
   published.calls.length = 0; published.by.length = 0; published.fail = false;
+  account.pubkey = "ab".repeat(32);
 });
 afterEach(cleanup);
 
@@ -147,14 +150,49 @@ describe("ArticleEditor", () => {
   });
 
   it("publishes an edit of a published article at its own address", async () => {
-    useDraftStore.getState().createDraft({ title: "Fixed title", content: "body", dTag: "my-post-1", publishedAt: 1_600_000_000 });
+    useDraftStore.getState().createDraft({ title: "Fixed title", content: "body", dTag: "my-post-1", publishedAt: 1_600_000_000, author: "ab".repeat(32) });
     render(<ArticleEditor />);
     expect(screen.getByText("Editing a published article")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Publish update" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Publish update" }));
     await waitFor(() => expect(published.calls).toHaveLength(1));
-    expect(published.calls[0]).toMatchObject({ dTag: "my-post-1", publishedAt: 1_600_000_000 });
+    expect(published.calls[0]).toMatchObject({ dTag: "my-post-1", publishedAt: 1_600_000_000, author: "ab".repeat(32) });
     await waitFor(() => expect(toasts()).toContain("Update published to 2 relays."));
+  });
+
+  it("does not publish an update to another account's article, and says whose it is", () => {
+    useDraftStore.getState().createDraft({ title: "Their post", content: "body", dTag: "their-post-1", publishedAt: 1_600_000_000, author: "cd".repeat(32) });
+    render(<ArticleEditor />);
+    fireEvent.click(screen.getByRole("button", { name: "Publish update" }));
+    const sheet = within(screen.getByRole("dialog"));
+    const button = sheet.getByRole("button", { name: "Publish update" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent).toBe("This updates an article by Other. Switch to that account to publish it.");
+    fireEvent.click(button);
+    expect(published.calls).toHaveLength(0);
+    expect(drafts()).toHaveLength(1);
+  });
+
+  it("stops an update the moment another account is signed in with the sheet open", () => {
+    useDraftStore.getState().createDraft({ title: "Mine", content: "body", dTag: "my-post-1", publishedAt: 1_600_000_000, author: "ab".repeat(32) });
+    const { rerender } = render(<ArticleEditor />);
+    fireEvent.click(screen.getByRole("button", { name: "Publish update" }));
+    const button = () => within(screen.getByRole("dialog")).getByRole("button", { name: "Publish update" }) as HTMLButtonElement;
+    expect(button().disabled).toBe(false);
+    account.pubkey = "cd".repeat(32);
+    rerender(<ArticleEditor />);
+    expect(button().disabled).toBe(true);
+    expect(within(screen.getByRole("dialog")).getByRole("status").textContent).toContain("This updates an article by Me.");
+  });
+
+  it("does not publish an edit draft that does not say whose article it is", () => {
+    useDraftStore.getState().createDraft({ title: "Old edit", content: "body", dTag: "old-post-1", publishedAt: 1_600_000_000 });
+    render(<ArticleEditor />);
+    fireEvent.click(screen.getByRole("button", { name: "Publish update" }));
+    const sheet = within(screen.getByRole("dialog"));
+    expect((sheet.getByRole("button", { name: "Publish update" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(sheet.getByText(/Signed in as that account, open the article and choose Edit/)).toBeTruthy();
+    expect(published.calls).toHaveLength(0);
   });
 
   describe("saving", () => {
@@ -168,6 +206,28 @@ describe("ArticleEditor", () => {
       fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "First again" } });
       await waitFor(() => expect(drafts()).toHaveLength(1), { timeout: 3000 });
       expect(drafts()[0].title).toBe("First again");
+    });
+
+    it("brings a vanished edit back as the same edit, not as a new article", async () => {
+      useDraftStore.getState().createDraft({ title: "Fixed title", content: "body", dTag: "my-post-1", publishedAt: 1_600_000_000, author: "ab".repeat(32) });
+      render(<ArticleEditor />);
+      useDraftStore.getState().deleteDraft(drafts()[0].id);
+      fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Fixed again" } });
+      await waitFor(() => expect(drafts()).toHaveLength(1), { timeout: 3000 });
+      expect(drafts()[0]).toMatchObject({ title: "Fixed again", dTag: "my-post-1", publishedAt: 1_600_000_000, author: "ab".repeat(32) });
+    });
+
+    it("brings back the edit that is open now, after another draft was open in the same editor", async () => {
+      useDraftStore.getState().createDraft({ title: "A new one", content: "body" });
+      render(<ArticleEditor />);
+      // Edit from the reader while the editor stays mounted: the open draft changes under it.
+      act(() => { useDraftStore.getState().createDraft({ title: "Fixed title", content: "body", dTag: "my-post-1", publishedAt: 1_600_000_000, author: "ab".repeat(32) }); });
+      expect(screen.getByText("Editing a published article")).toBeTruthy();
+      const editId = useDraftStore.getState().activeDraftId;
+      act(() => { useDraftStore.getState().deleteDraft(editId as string); });
+      fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Fixed again" } });
+      await waitFor(() => expect(drafts().find((d) => d.title === "Fixed again")).toBeTruthy(), { timeout: 3000 });
+      expect(drafts().find((d) => d.title === "Fixed again")).toMatchObject({ dTag: "my-post-1", author: "ab".repeat(32) });
     });
 
     it("keeps the last second of typing when the editor is left", async () => {

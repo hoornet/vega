@@ -20,6 +20,11 @@ export interface ArticleDraft {
    */
   dTag?: string;
   publishedAt?: number;
+  /**
+   * Of an edit: the account that wrote the article, set by Edit. Only that
+   * account may publish the update. A new article's draft belongs to no account.
+   */
+  author?: string;
 }
 
 export type DraftFields = Pick<ArticleDraft, "title" | "content" | "summary" | "image" | "tags">;
@@ -85,8 +90,8 @@ interface DraftState {
   drafts: ArticleDraft[];
   activeDraftId: string | null;
   /** A new draft, made active. `fields` for one that starts with something in it (an edit of a published article). */
-  createDraft: (fields?: Partial<DraftFields> & Pick<ArticleDraft, "dTag" | "publishedAt">) => string;
-  updateDraft: (id: string, fields: Partial<DraftFields>) => void;
+  createDraft: (fields?: Partial<DraftFields> & Pick<ArticleDraft, "dTag" | "publishedAt" | "author">) => string;
+  updateDraft: (id: string, fields: Partial<DraftFields> & Pick<ArticleDraft, "author">) => void;
   deleteDraft: (id: string) => void;
   /** Put a deleted draft back, as it was (Undo). */
   restoreDraft: (draft: ArticleDraft) => void;

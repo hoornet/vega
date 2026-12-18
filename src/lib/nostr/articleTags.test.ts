@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { articleTags, articleSlug } from "./articles";
+import { articleTags, articleSlug, editRefusal } from "./articles";
 
 const NOW = 1_700_000_000_000;
 
@@ -24,5 +24,17 @@ describe("the tags of a published article", () => {
     expect(full).toContainEqual(["summary", "S"]);
     expect(full).toContainEqual(["image", "https://i"]);
     expect(full.filter((t) => t[0] === "t").map((t) => t[1])).toEqual(["a", "b"]);
+  });
+});
+
+describe("who may publish an update", () => {
+  it("is the account that wrote the article, and anyone for a new one", () => {
+    expect(editRefusal({}, "a")).toBeNull();
+    expect(editRefusal({ dTag: "post", author: "a" }, "a")).toBeNull();
+    expect(editRefusal({ dTag: "post", author: "a" }, "b")).toBe("other-account");
+  });
+
+  it("is nobody while the draft does not say whose article it is", () => {
+    expect(editRefusal({ dTag: "post" }, "a")).toBe("unknown-account");
   });
 });
