@@ -1,10 +1,12 @@
 import { NDKEvent, type NDKKind } from "@nostr-dev-kit/ndk";
 import { getNDK } from "./core";
-import { signerFor } from "./signer";
+import { signerFor, signAs } from "./signer";
 
 // The signed headers that let a media server take one file: Blossom's
 // (BUD-11) and, for the built-in services, NIP-98. Each names the account the
-// file is uploaded for and is signed with that account's key or not at all.
+// file is uploaded for and is signed with that account's key or not at all,
+// and a signer that answers with no signature gives no header (`signAs`), as
+// for the lists: the upload then stops, as for a refusal.
 
 /** Blossom's authorization event (BUD-11). */
 const UPLOAD_AUTH_KIND = 24242;
@@ -24,7 +26,7 @@ async function signed(account: string, kind: number, created_at: number, content
   event.created_at = created_at;
   event.content = content;
   event.tags = tags;
-  await event.sign(signer);
+  await signAs(event, signer, account);
   return event.rawEvent();
 }
 
