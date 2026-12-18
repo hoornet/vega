@@ -333,9 +333,20 @@ export function ArticleView() {
     const drafts = useDraftStore.getState();
     // One draft per article: a second Edit returns to the edit in progress
     // instead of making a twin whose stale publish would replace the newer one.
-    const existing = dTag ? drafts.drafts.find((d) => d.dTag === dTag) : undefined;
-    if (existing) drafts.setActiveDraft(existing.id);
-    else drafts.createDraft({ title, content: event.content ?? "", summary, image, tags: articleTags.join(", "), dTag, publishedAt: publishedAt ?? undefined });
+    // The draft says whose article it is: only that account may publish the update.
+    const author = event.pubkey;
+    const first = publishedAt ?? undefined;
+    // An edit draft from before drafts said whose they were is this article's
+    // only if it also has the article's first publication date: a d tag is
+    // unique per writer, not across them.
+    const existing = dTag
+      ? drafts.drafts.find((d) => d.dTag === dTag && d.author === author)
+        ?? drafts.drafts.find((d) => d.dTag === dTag && !d.author && first !== undefined && d.publishedAt === first)
+      : undefined;
+    if (existing) {
+      if (!existing.author) drafts.updateDraft(existing.id, { author });
+      drafts.setActiveDraft(existing.id);
+    } else drafts.createDraft({ title, content: event.content ?? "", summary, image, tags: articleTags.join(", "), dTag, publishedAt: first, author });
     setView("article-editor");
   };
 

@@ -15,6 +15,22 @@ export interface ArticleFields {
   dTag?: string;
   /** When it was first published, kept across edits. */
   publishedAt?: number;
+  /** Who wrote the article this replaces: an update goes out as that account or not at all. */
+  author?: string;
+}
+
+/**
+ * Why an update cannot be published as `pubkey`, or null when it can. A new
+ * article belongs to whoever publishes it, but an update replaces an article,
+ * and only the account that wrote it may do that. An edit draft from before
+ * December 2026 does not say whose article it is, so it is not published
+ * until Edit on the article says so; until then "Publish update" signed as
+ * whichever account was on screen.
+ */
+export function editRefusal(fields: Pick<ArticleFields, "dTag" | "author">, pubkey: string): "other-account" | "unknown-account" | null {
+  if (!fields.dTag) return null;
+  if (!fields.author) return "unknown-account";
+  return fields.author === pubkey ? null : "other-account";
 }
 
 /** The address a new article gets: the title as a slug, made unique by the time. */
@@ -62,6 +78,9 @@ export function previewArticleEvent(fields: ArticleFields, pubkey: string): NDKE
  * signed with whatever key NDK held.
  */
 export async function publishArticle(fields: ArticleFields, pubkey: string): Promise<{ relayCount: number; event: NDKEvent }> {
+  const refusal = editRefusal(fields, pubkey);
+  if (refusal === "other-account") throw new Error("this is an update to another account's article");
+  if (refusal === "unknown-account") throw new Error("Vega does not know which account wrote this article");
   const signer = await signerFor(pubkey);
   if (!signer) throw new Error("Vega does not have this account's key");
   const event = new NDKEvent(getNDK());
