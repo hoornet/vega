@@ -8,7 +8,7 @@ import NDK, { NDKPrivateKeySigner } from "@nostr-dev-kit/ndk";
 // replaced, by Node's fetch with the same two options.
 
 const ndk = vi.hoisted(() => ({ current: null as unknown }));
-vi.mock("./nostr/core", () => ({ getNDK: () => ndk.current }));
+vi.mock("./nostr/core", () => ({ getNDK: () => ndk.current, refuseAssistantInvocation: () => {} }));
 vi.mock("./nostr", () => import("./nostr/uploadAuth"));
 const broken = vi.hoisted(() => ({ with: null as unknown }));
 vi.mock("./proxy", () => ({
@@ -99,6 +99,13 @@ beforeEach(() => {
   me = signer.pubkey;
   ndk.current = new NDK({ explicitRelayUrls: [], signer });
 });
+
+/** This account's key, as a remote signer that answers with no signature. */
+const unsigned = () => {
+  const silent = Object.create((ndk.current as NDK).signer!) as NDKPrivateKeySigner;
+  silent.sign = async () => "";
+  return silent;
+};
 
 describe("uploadToBlossom", () => {
   it("sends the file as it is, with a token a strict server takes in either base64 alphabet", async () => {
@@ -212,6 +219,12 @@ describe("uploadToBlossom", () => {
     await expect(uploadToBlossom(me, server, file, "cat.png", "image/png")).rejects.toBeInstanceOf(NotSignedError);
     expect(requests).toEqual([]);
   });
+  // A remote signer can answer with no signature. A token without one is no token: the upload stops, as for a refusal.
+  it("sends nothing when the signer answers with no signature", async () => {
+    ndk.current = new NDK({ explicitRelayUrls: [], signer: unsigned() });
+    await expect(uploadToBlossom(me, server, file, "cat.png", "image/png")).rejects.toBeInstanceOf(NotSignedError);
+    expect(requests).toEqual([]);
+  });
 });
 
 describe("nip98PostAuth", () => {
@@ -222,6 +235,12 @@ describe("nip98PostAuth", () => {
     expect(verifyEvent(event)).toBe(true);
     expect([event.kind, event.pubkey, event.tags]).toEqual([27235, me, [["u", "https://nostr.build/api"], ["method", "POST"], ["payload", hash]]]);
     await expect(nip98PostAuth("f".repeat(64), "https://nostr.build/api", file)).rejects.toThrow(/this account's key/);
+  });
+
+  it("gives no header when the signer answers with no signature", async () => {
+    const { nip98PostAuth } = await import("./nostr/uploadAuth");
+    ndk.current = new NDK({ explicitRelayUrls: [], signer: unsigned() });
+    await expect(nip98PostAuth(me, "https://nostr.build/api", file)).rejects.toThrow("did not sign");
   });
 });
 
