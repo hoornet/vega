@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { afterPointerRelease } from "../../lib/pointer";
 import { markSaidHello } from "../../stores/firstRun";
 import { publishNote, publishPoll } from "../../lib/nostr";
@@ -86,13 +86,15 @@ export function ComposeBox({ onPublished, onNoteInjected, confirmPosted = false 
   // content. Keeps the feed header compact (issue #6).
   const expanded = focused || text.trim().length > 0 || attachments.length > 0 || isPoll;
 
-  // When the box collapses, clear the inline height useAutoResize set so the
-  // rows={1} attribute governs the single-line height again.
-  useEffect(() => {
-    if (!expanded && textareaRef.current) {
+  // When the box collapses or is emptied, clear the inline height useAutoResize
+  // set so the rows attribute governs the height again. Posting empties the box
+  // and keeps the focus in it, so it stays expanded: the collapse alone left it
+  // as tall as the note just posted. A layout effect, so the old height is never painted.
+  useLayoutEffect(() => {
+    if ((!expanded || text === "") && textareaRef.current) {
       textareaRef.current.style.height = "";
     }
-  }, [expanded]);
+  }, [expanded, text]);
 
   const { profile } = useUserStore();
   const avatar = typeof profile?.picture === "string" ? profile.picture : undefined;

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import type { NDKEvent } from "@nostr-dev-kit/ndk";
 
@@ -7,7 +7,6 @@ vi.mock("../../lib/upload", () => ({ uploadImage: vi.fn(), uploadBytes: vi.fn() 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-fs", () => ({ readFile: vi.fn() }));
 vi.mock("../shared/EmojiPicker", () => ({ EmojiPicker: () => null }));
-vi.mock("../../hooks/useAutoResize", () => ({ useAutoResize: () => () => {} }));
 vi.mock("../../hooks/useReplyCount", () => ({ useReplyCount: () => [0, () => {}] }));
 vi.mock("../../stores/user", () => ({ useCanSign: () => true, useUserStore: (pick: (s: { follows: string[]; pubkey: null }) => unknown) => pick({ follows: [], pubkey: null }) }));
 
@@ -72,5 +71,40 @@ describe("InlineReplyBox: a reply that did not go out", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(screen.queryByText(/Couldn't publish/)).toBeNull());
     expect(box().value).toBe("");
+  });
+});
+
+// The reply box stays on screen after a reply goes out ("sent"), emptied but as tall as the reply.
+describe("InlineReplyBox: its height after replying", () => {
+  // jsdom has no layout: 24px a line. Lines are 18px, the box grows to 8 of them.
+  beforeAll(() => {
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() { return (this as HTMLTextAreaElement).value.split("\n").length * 24; },
+    });
+  });
+  afterAll(() => { delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight; });
+
+  const LONG = Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n");
+
+  it("goes back to its empty height after Reply", async () => {
+    vi.mocked(publishReply).mockResolvedValue({} as NDKEvent);
+    render(<InlineReplyBox event={NOTE} name="Alice" />);
+    fireEvent.change(box(), { target: { value: LONG } });
+    expect(box().style.height).toBe("144px");
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    await waitFor(() => expect(box().value).toBe(""));
+    expect(box().isConnected).toBe(true);
+    expect(box().style.height).toBe("");
+  });
+
+  it("keeps its height when the reply did not go out", async () => {
+    vi.mocked(publishReply).mockRejectedValue(new Error("boom"));
+    render(<InlineReplyBox event={NOTE} name="Alice" />);
+    fireEvent.change(box(), { target: { value: LONG } });
+    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    await screen.findByText(/Couldn't publish/);
+    expect(box().value).toBe(LONG);
+    expect(box().style.height).toBe("144px");
   });
 });

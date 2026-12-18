@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
 import type { NDKEvent } from "@nostr-dev-kit/ndk";
 
@@ -8,7 +8,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-fs", () => ({ readFile: vi.fn() }));
 vi.mock("../poll/PollCompose", () => ({ PollCompose: () => null }));
 vi.mock("../shared/EmojiPicker", () => ({ EmojiPicker: () => null }));
-vi.mock("../../hooks/useAutoResize", () => ({ useAutoResize: () => () => {} }));
 vi.mock("../../stores/user", () => ({ useUserStore: () => ({ profile: null, npub: "npub1me" }), useCanSign: () => true }));
 const feed = vi.hoisted(() => ({ notes: [] as unknown[] }));
 vi.mock("../../stores/feed", () => ({ useFeedStore: { getState: () => feed, setState: (patch: { notes: unknown[] }) => { feed.notes = patch.notes; } } }));
@@ -187,5 +186,59 @@ describe("ComposeBox: the first-run card", () => {
     render(<ComposeBox />);
     await post();
     expect(useFirstRunStore.getState().hello).toEqual(["me"]);
+  });
+});
+
+// The box grows with what is typed (useAutoResize writes an inline height) and posting empties it
+// with the focus left in it, so it never collapsed: it stayed as tall as the note just posted.
+describe("ComposeBox: its height after posting", () => {
+  // jsdom has no layout: 24px a line. Lines are 18px (jsdom's line-height is "normal"), the box
+  // grows to 12 of them.
+  beforeAll(() => {
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() { return (this as HTMLTextAreaElement).value.split("\n").length * 24; },
+    });
+  });
+  afterAll(() => { delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight; });
+
+  const LONG = Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n");
+  const write = (text: string) => {
+    act(() => box().focus());
+    fireEvent.change(box(), { target: { value: text } });
+    expect(box().style.height).toBe("216px");
+  };
+  const settle = () => waitFor(() => expect(screen.getByRole("button", { name: "Post" }).getAttribute("aria-busy")).not.toBe("true"));
+
+  it("goes back to its empty height after Post", async () => {
+    render(<ComposeBox />);
+    write(LONG);
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    await waitFor(() => expect(box().value).toBe(""));
+    await settle();
+    expect(document.activeElement).toBe(box());
+    expect(box().style.height).toBe("");
+    expect(box().rows).toBe(3);
+  });
+
+  it("goes back to its empty height after Ctrl+Enter", async () => {
+    render(<ComposeBox />);
+    write(LONG);
+    fireEvent.keyDown(box(), { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(box().value).toBe(""));
+    await settle();
+    expect(document.activeElement).toBe(box());
+    expect(box().style.height).toBe("");
+  });
+
+  it("keeps its height when the note did not go out, and the text with it", async () => {
+    vi.mocked(publishNote).mockRejectedValue(new Error("boom"));
+    render(<ComposeBox />);
+    write(LONG);
+    fireEvent.click(screen.getByRole("button", { name: "Post" }));
+    await screen.findByText(/Couldn't publish/);
+    await settle();
+    expect(box().value).toBe(LONG);
+    expect(box().style.height).toBe("216px");
   });
 });
