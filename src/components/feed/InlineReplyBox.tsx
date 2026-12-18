@@ -162,6 +162,8 @@ export function InlineReplyBox({ event, name, rootEvent }: InlineReplyBoxProps) 
 
       await publishReply(content, { id: event.id, pubkey: event.pubkey }, rootEvent);
       setReplyText("");
+      // Clear the inline height autoResize set, or the box stays as tall as the reply just sent.
+      if (replyRef.current) replyRef.current.style.height = "";
       setAttachments([]);
       setReplySent(true);
       adjustReplyCount(1);
