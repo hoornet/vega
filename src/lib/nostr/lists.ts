@@ -1,5 +1,5 @@
-import NDK, { NDKEvent, NDKFilter, NDKKind, NDKRelay } from "@nostr-dev-kit/ndk";
-import { getNDK, fetchFromRelay, isLocalRelayUrl, publishToNetwork } from "./core";
+import { NDKEvent, NDKFilter, NDKKind } from "@nostr-dev-kit/ndk";
+import { getNDK, fetchFromRelay, isLocalRelayUrl, publishToNetwork, relaysToAsk } from "./core";
 import { signerFor, signAs } from "./signer";
 import { newerContactList, summarizeContactAnswers, type ContactListResult, type ContactListSnapshot, type RelayContactAnswer } from "../contacts";
 
@@ -10,33 +10,6 @@ import { newerContactList, summarizeContactAnswers, type ContactListResult, type
 // of CLAUDE.md. `fetchContactList` is this with kind 3.
 
 export const LIST_TIMEOUT = 6000;
-
-/**
- * The relays worth asking right now: every connected one, after giving the pool
- * a moment to finish connecting.
- *
- * Login asks for the contact list before the first socket is open, so "whoever
- * is connected this instant" would be nobody. This waits until at least one
- * remote relay is up, then a short settle period for the rest, so a relay that
- * is merely a little slower to connect is still asked. A relay that never
- * connects is left out: it cannot answer, and counting its silence would mean
- * one dead relay in someone's list stops them ever following anyone.
- */
-export async function relaysToAsk(instance: NDK, maxWaitMs = 5000, settleMs = 1200): Promise<NDKRelay[]> {
-  const started = Date.now();
-  let firstRemoteUpAt: number | null = null;
-  for (;;) {
-    const all = Array.from(instance.pool?.relays?.values() ?? []);
-    const up = all.filter((r) => r.connected);
-    if (up.some((r) => !isLocalRelayUrl(r.url))) {
-      firstRemoteUpAt ??= Date.now();
-      if (up.length === all.length || Date.now() - firstRemoteUpAt >= settleMs) return up;
-    }
-    if (Date.now() - started >= maxWaitMs) return up;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
 
 export type ListResult = ContactListResult;
 

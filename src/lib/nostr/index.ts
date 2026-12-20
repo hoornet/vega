@@ -1,4 +1,4 @@
-export { getNDK, getNDKUptimeMs, connectToRelays, ensureConnected, resetNDK, getStoredRelayUrls, normalizeRelayUrl, isLocalRelayUrl, isPoolSilent, stopSubscription, addRelay, removeRelay, isRelayAllowed, isOutboxRelaysEnabled, setOutboxRelaysEnabled, fetchWithTimeout, withTimeout, FEED_TIMEOUT, THREAD_TIMEOUT, SINGLE_TIMEOUT } from "./core";
+export { getNDK, getNDKUptimeMs, connectToRelays, relaysToAsk, ensureConnected, resetNDK, getStoredRelayUrls, normalizeRelayUrl, isLocalRelayUrl, isPoolSilent, stopSubscription, addRelay, removeRelay, isRelayAllowed, isOutboxRelaysEnabled, setOutboxRelaysEnabled, fetchWithTimeout, withTimeout, FEED_TIMEOUT, THREAD_TIMEOUT, SINGLE_TIMEOUT } from "./core";
 export { fetchGlobalFeed, fetchMediaFeed, fetchFollowFeed, fetchUserNotes, fetchUserNotesNIP65, fetchNoteById, fetchReplies, publishNote, publishReply, publishRepost, publishQuote, fetchHashtagFeed, fetchThreadEvents, fetchAncestors } from "./notes";
 export type { ProfileFields, ProfileRead } from "./social";
 export { publishProfile, publishContactList, fetchContactList, fetchProfile, fetchProfileFromEachRelay, fetchProfiles, fetchFollowSuggestions, fetchMentions, fetchFollowers, fetchNewFollowers } from "./social";
@@ -16,6 +16,6 @@ export { publishPoll, publishPollResponse, fetchPollResponses } from "./polls";
 export type { PollVotes } from "./polls";
 export { verifyReputation } from "./vertex";
 export type { ReputationResult, ReputationEntry } from "./vertex";
-export { fetchReplaceableList, publishReplaceableList, relaysToAsk, type ListResult } from "./lists";
+export { fetchReplaceableList, publishReplaceableList, type ListResult } from "./lists";
 export { fetchLinkedEvent, safeHintRelays, MAX_HINT_RELAYS } from "./links";
 export { blossomUploadAuth, nip98PostAuth } from "./uploadAuth";

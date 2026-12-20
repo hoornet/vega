@@ -1,7 +1,6 @@
 import { NDKEvent, NDKFilter, NDKKind, NDKRelay, NDKRelaySet, nip19 } from "@nostr-dev-kit/ndk";
-import { getNDK, fetchWithTimeout, fetchFromRelay, heardFromNetwork, withTimeout, isOutboxRelaysEnabled, FEED_TIMEOUT, SINGLE_TIMEOUT, publishToNetwork } from "./core";
+import { getNDK, fetchWithTimeout, fetchFromRelay, heardFromNetwork, withTimeout, isOutboxRelaysEnabled, FEED_TIMEOUT, SINGLE_TIMEOUT, publishToNetwork, relaysToAsk } from "./core";
 import { fetchUserRelayList } from "./relays";
-import { relaysToAsk } from "./lists";
 import { recordFetchOutcome } from "./fetchTotals";
 import { signerFor, signAs } from "./signer";
 
