@@ -20,10 +20,10 @@ vi.mock("./core", () => ({
   publishToNetwork,
   refuseAssistantInvocation: () => {},
   fetchFromRelay,
+  relaysToAsk,
   // The built-in relay: at a local address, and (here) never in the user's list.
   builtInRelayTest: () => (url: string) => /^ws:\/\/(127\.0\.0\.1|localhost):/.test(url),
 }));
-vi.mock("./social", () => ({ relaysToAsk }));
 
 import { fetchPodcastList, publishPodcastList } from "./podcasts";
 

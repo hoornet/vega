@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { NDKEvent, NDKFilter, NDKKind, NDKSubscription, NDKSubscriptionCacheUsage } from "@nostr-dev-kit/ndk";
-import { connectToRelays, ensureConnected, resetNDK, fetchGlobalFeed, fetchBatchEngagement, fetchTrendingCandidates, getNDK, isLocalRelayUrl, isPoolSilent, stopSubscription } from "../lib/nostr";
+import { connectToRelays, relaysToAsk, builtInRelayTest, ensureConnected, resetNDK, fetchGlobalFeed, fetchBatchEngagement, fetchTrendingCandidates, getNDK, isLocalRelayUrl, isPoolSilent, stopSubscription } from "../lib/nostr";
 import { seedReactionsCache } from "../hooks/useReactions";
 import { useToastStore } from "./toast";
 import { useWoTStore } from "./wot";
@@ -177,7 +177,8 @@ export const useFeedStore = create<FeedState>((set, get) => ({
 
     try {
       const connectStart = performance.now();
-      // connectToRelays() can hang if NDK's instance.connect() never resolves — safety timeout
+      // Goes on once the first relay is up and the others have had a moment;
+      // the fifteen seconds are for when none comes up.
       await Promise.race([
         connectToRelays(),
         new Promise<void>((resolve) => setTimeout(resolve, 15000)),
@@ -190,12 +191,18 @@ export const useFeedStore = create<FeedState>((set, get) => ({
         if (isLocalRelayEnabled()) {
           await connectLocalRelay();
           const { useUserStore } = await import("./user");
-          const { pubkey, follows } = useUserStore.getState();
-          if (pubkey) {
-            syncToLocalRelay(pubkey, follows).catch((err) =>
-              debug.warn("[Vega] Local relay sync failed:", err),
-            );
-          }
+          // The catch-up waits for the whole list. It marks everything up to
+          // now as synced, whoever it asked: what only a slower relay holds
+          // would never be fetched again. With nobody there to ask it does not
+          // run, and the next start fetches what this one could not.
+          relaysToAsk(getNDK(), 15_000, 15_000).then((up) => {
+            const isBuiltIn = builtInRelayTest();
+            if (up.every((relay) => isBuiltIn(relay.url))) return;
+            const { pubkey, follows } = useUserStore.getState();
+            if (pubkey) return syncToLocalRelay(pubkey, follows);
+          }).catch((err) =>
+            debug.warn("[Vega] Local relay sync failed:", err),
+          );
         }
       } catch (err) {
         debug.warn("[Vega] Local relay setup failed:", err);

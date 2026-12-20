@@ -867,9 +867,8 @@ export async function resetNDK(): Promise<void> {
   debug.log("[Vega] NDK instance reset — connecting fresh relays");
   // Bounded: NDK's `connect()` resolves only once every relay in the list
   // has connected, so with one relay down it never does, and the Relay reach
-  // switch stayed busy for the rest of the session. What matters is below:
-  // one relay up, or five seconds.
-  await withTimeout(ndk.connect(), 4000, undefined);
+  // switch stayed busy for the rest of the session.
+  await connectAndSettle(ndk, 4000);
   await waitForConnectedRelay(ndk, 5000);
 
   // Re-add local relay if enabled (dynamic import to avoid circular dependency)
@@ -950,7 +949,7 @@ export function removeRelay(url: string): void {
   saveRelayUrls(getStoredRelayUrls().filter((u) => normalizeRelayUrl(u) !== gone));
 }
 
-function waitForConnectedRelay(instance: NDK, timeoutMs = 10000): Promise<void> {
+function waitForConnectedRelay(instance: NDK, timeoutMs: number): Promise<void> {
   return new Promise((resolve, _reject) => {
     const timer = setTimeout(() => {
       // Even on timeout, continue — some relays may connect later
@@ -972,10 +971,49 @@ function waitForConnectedRelay(instance: NDK, timeoutMs = 10000): Promise<void> 
   });
 }
 
+/**
+ * The relays worth asking right now: every connected one, after giving the pool
+ * a moment to finish connecting.
+ *
+ * Login asks for the contact list before the first socket is open, so "whoever
+ * is connected this instant" would be nobody. This waits until at least one
+ * remote relay is up, then a short settle period for the rest, so a relay that
+ * is merely a little slower to connect is still asked. A relay that never
+ * connects is left out: it cannot answer, and counting its silence would mean
+ * one dead relay in someone's list stops them ever following anyone.
+ *
+ * The rest get as long again as the first one took, and never less than
+ * `settleMs`: over Tor the first takes seconds, and so do the others.
+ */
+export async function relaysToAsk(instance: NDK, maxWaitMs = 5000, settleMs = 1200): Promise<NDKRelay[]> {
+  const started = Date.now();
+  let firstRemoteUpAt: number | null = null;
+  for (;;) {
+    const all = Array.from(instance.pool?.relays?.values() ?? []);
+    const up = all.filter((r) => r.connected);
+    const now = Date.now();
+    if (up.some((r) => !isLocalRelayUrl(r.url))) {
+      firstRemoteUpAt ??= now;
+      if (up.length === all.length || now - firstRemoteUpAt >= Math.max(settleMs, firstRemoteUpAt - started)) return up;
+    }
+    if (now - started >= maxWaitMs) return up;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/**
+ * Connect, and go on as soon as there is something to ask: every relay up, or
+ * the first one and a moment for the others, or the limit. NDK's `connect()`
+ * alone resolves only once every relay in the list is up, so one that is down
+ * held everything for the whole limit: fifteen seconds for Global, four for
+ * Following, with the other relays there after a tenth of a second.
+ */
+async function connectAndSettle(instance: NDK, maxWaitMs: number): Promise<void> {
+  await Promise.race([instance.connect(), relaysToAsk(instance, maxWaitMs)]);
+}
+
 export async function connectToRelays(): Promise<void> {
-  const instance = getNDK();
-  await instance.connect();
-  await waitForConnectedRelay(instance);
+  await connectAndSettle(getNDK(), 15_000);
 }
 
 /**
@@ -1025,7 +1063,7 @@ export async function ensureConnected(): Promise<boolean> {
   debug.warn(`[Vega] No relays connected (${relays.length} in pool) — attempting reconnect`);
 
   try {
-    await withTimeout(instance.connect(), 4000, undefined);
+    await connectAndSettle(instance, 4000);
     await waitForConnectedRelay(instance, 3000);
     const after = Array.from(instance.pool?.relays?.values() ?? []);
     const nowConnected = after.some((r) => r.connected);
