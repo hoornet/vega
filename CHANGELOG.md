@@ -2,6 +2,37 @@
 
 > Note: entries for v0.12.10 through v0.13.1 live in the [GitHub Releases](https://github.com/hoornet/vega/releases) notes; this file resumes at v0.13.2. The release notes on GitHub are the richer record — this file is the summary.
 
+## v0.17.3 — Your own media servers (2026-12-20)
+
+### Added
+- **Uploads to your own Blossom servers** (BUD-02; the account's kind 10063 list, BUD-03; BUD-11 upload tokens), in Settings → Account → Media uploads: Add server (an https address), Make first, Remove with Undo, and Ask again when the list could not be read. An address Vega cannot use is kept on the list and marked as skipped. Servers are tried in their order. Vega uses the built-in services when the list it knows is empty, or when "Use the built-in services if my servers fail" is on (per account, on this computer, off until turned on). If a listed server fails and the file goes elsewhere, a toast names the host it went to and why the listed servers did not take it. Vega checks that the SHA-256 in the server's answer matches the file, and uses the https address returned when it ends in the hash and an extension, or builds one on the chosen server. The list is published as the mute and bookmark lists are: built from the newest list the relays hold, and dated after it (#291). Requested in #250.
+- **The first bunker login sends Vega's name and website** (`{name, url}`, the fourth field of `connect`), so signers that show it can name Vega instead of "Unknown". Not on a reconnect, and not for a link without a secret (#290). Reported in #257.
+
+### Changed
+- Uploads (#291):
+  - The account is taken before the file picker opens, and the upload is signed only with that account's key (`signerFor`); it was signed with whatever key NDK held. The account is checked again before sending and before the address is added to the post.
+  - A declined signature stops the upload; Vega used to send the file to the built-in services unsigned. A signature that takes too long also stops further attempts, and so does a signer's answer with no signature (#296). Vega leaves the authorization out only for the built-in services, when nobody is signed in or there is no key in hand.
+  - The server list is read before the built-in services are used. With no relay answering, no list known here and no permission for the built-in services, a signed-in upload stops.
+  - Redirects are not followed (`maxRedirections: 0`), for the built-in services too.
+  - Each attempt has time limits (connecting, signing, and an answer within a minute plus the time the file takes at 25 KB a second); a JSON answer is read up to 64 KiB and 30 seconds. There were none.
+  - The address a built-in service returns must be https, with no spaces and nothing that ends a Markdown link; what followed a line break in one went into the note.
+  - Common failures are explained in Vega's words (`uploadProblem`); a service's own error can still appear inside them.
+  - A file name with brackets or a line break no longer breaks the article's Markdown image.
+- plugin-http's scope is `https://*:*`, HTTPS on any port; `https://**` allowed port 443 only (#291).
+- An enabled proxy address is checked, trimmed, on save and on every read (#293). Newly refused: port 0, a SOCKS5 host containing `%` or letters outside ASCII, control characters, and more than 2,048 bytes; also an `http://` address with no port or with `:80`, which the old Settings form already would not save. A saved one leaves an updated Vega making no outside connections (see Fixed). Save valid settings and restart Vega to apply them to every connection.
+- `SOCKS5://` is recognised in any letter case when the proxy is asked to look names up (`socks5h`) (#293).
+
+### Fixed
+- The follow list, relay list, mute list and bookmarks are signed with their account's key or not at all (`signerFor` and `signAs`, through `publishReplaceableList`, `publishContactList` and `publishRelayList`); they were signed with whatever key NDK held, which could be another account's, so one account's list could replace another's. A follow change made without the key is put back with a toast that says so. Follow, mute and bookmark lists are dated after the list they were built from, and the copy kept here carries the published date (#291, #293).
+- Before publishing a profile or a podcast list, Vega checks that the event has a signature and names the expected account as its author (#293).
+- Articles are signed as the account on screen, and refused with another account's key in hand (#293). An update goes out only as its writer: Edit records the writer in the draft (`ArticleDraft.author`), and `editRefusal` disables "Publish update" in the publish sheet, saying which account to use, and refuses in `publishArticle` before anything is signed. Edit returns to an existing draft when its writer and `d` tag match. A draft without a writer, from an earlier version, is taken only when its `d` tag and first publication date (`published_at`, else `created_at`) match the article's; otherwise Edit opens a separate draft, and such a draft cannot be published until Edit records its writer. When autosave recreates a missing edit draft, it keeps the article's `d` tag, publication date and writer; it made a new article's draft (#294).
+- Saved proxy settings that cannot be used (a damaged or unreadable `proxy.json`, a link to a file that is not there, or a proxy that is on with an address that is not valid) stop Vega from making outside connections: the webview is built with a proxy that leads nowhere; plugin-http, the update check and the assistant (except to a model on this computer) send nothing; and a lasting toast at startup says why and offers Open Settings, where the proxy shows as on with no address. A `proxy.json` that could not be parsed was read as off. The file is now written beside itself, flushed and renamed over (#293).
+- The compose box drops the height of the text just posted once it is empty (a layout effect, so the old height is never painted); while the focus stayed in the box it kept it until a click elsewhere or the next keystroke. The inline reply box drops it after a reply goes out; it never did. A post that fails keeps its text and height (#295).
+
+### Maintenance
+- zip 9.9.0 (GHSA-x8fh-wpvh-5g8w); only Windows builds contain it, through tauri-plugin-updater (#292).
+- New topic rules: media uploads and Blossom servers, and the network proxy (#291, #293).
+
 ## v0.17.2 — Streaming that keeps to your limits (2026-12-14)
 
 ### Added
