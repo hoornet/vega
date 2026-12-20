@@ -29,9 +29,10 @@ vi.mock("../../stores/wot", () => {
   return { useWoTStore: Object.assign(<T,>(pick: (s: typeof wot) => T) => pick(wot), { getState: () => wot }) };
 });
 // No layout in jsdom: show every row.
+const MEASURED = vi.hoisted(() => 421);
 const virtual = vi.hoisted(() => ({ options: undefined as undefined | { count: number; measureElement: (row: unknown, entry: unknown, list: unknown) => number } }));
 vi.mock("@tanstack/react-virtual", () => ({
-  measureElement: () => 0, // what a hidden row reports
+  measureElement: () => MEASURED,
   useVirtualizer: (options: NonNullable<typeof virtual.options>) => {
     virtual.options = options;
     return {
@@ -114,12 +115,16 @@ describe("Feed: the first-run card", () => {
 
 describe("Feed: hidden behind a thread", () => {
   // A hidden row reports a height of 0. Taken for real, Back came out on another note (WebKit).
-  it("keeps its rows' heights", async () => {
+  it("keeps its rows' heights, and measures them again on screen", async () => {
     vi.mocked(fetchFollowFeed).mockImplementation(answering([note("a")]));
     await shown("following");
     const list = { indexFromElement: () => 0, measurementsCache: [{ size: 312 }], options: { estimateSize: () => 140 } };
     // jsdom lays nothing out: the feed's pane has no height here, as when it is hidden.
     expect(virtual.options?.measureElement(document.createElement("div"), undefined, list)).toBe(312);
+    // On screen the same row is measured: kept at the list's height, notes would overlap.
+    const pane = screen.getByText("note a").closest(".overflow-y-auto");
+    Object.defineProperty(pane, "clientHeight", { value: 900 });
+    expect(virtual.options?.measureElement(document.createElement("div"), undefined, list)).toBe(MEASURED);
   });
 });
 
