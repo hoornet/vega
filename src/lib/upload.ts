@@ -6,19 +6,9 @@ import { serversForUpload, stillListed, builtInMayTake } from "../stores/mediaSe
 import { useToastStore } from "../stores/toast";
 import { clipText, endSentence } from "./utils";
 
-interface UploadService {
-  url: string;
-  field: string; // multipart field name expected by the service
-}
-
-const UPLOAD_SERVICES: UploadService[] = [
-  { url: "https://nostr.build/api/v2/nip96/upload", field: "file" },
-  { url: "https://files.sovbit.host/api/v2/media", field: "file" },
-  { url: "https://nostrimg.com/api/upload", field: "file" },
-];
-
-/** Where files go for an account with no server of its own, in the order they are tried. */
-export const BUILT_IN_HOSTS = UPLOAD_SERVICES.map((s) => new URL(s.url).hostname);
+/** The built-in service: where files go for an account with no server of its own. */
+const BUILT_IN_URL = "https://nostr.build/api/v2/nip96/upload";
+export const BUILT_IN_HOST = new URL(BUILT_IN_URL).hostname;
 
 // `Uint8Array<ArrayBuffer>` rather than a bare `Uint8Array` throughout this file:
 // since TS 5.7 the bare form means `Uint8Array<ArrayBufferLike>`, and ArrayBufferLike
@@ -79,7 +69,7 @@ function typeOf(fileName: string, mimeType: string): string {
 
 const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** The built-in services may not have the file: the sentence for the user, as it stands. */
+/** The built-in service may not have the file: the sentence for the user, as it stands. */
 class NotAllowedError extends Error {}
 
 /** Wherever the upload had got to when the account changed, this is true. */
@@ -89,7 +79,7 @@ const CHANGED = "The account changed during the upload, so the file was not atta
  * Upload raw bytes and return the file's address.
  *
  * To the account's own Blossom servers when it has any, the preferred one
- * first. The built-in services get the file only when the account has no
+ * first. The built-in service gets the file only when the account has no
  * server, or when the user allowed it (Settings, Media uploads): a file that
  * failed to reach someone's own server must never turn up at a service they
  * did not choose. When the file ends up anywhere but at the preferred
@@ -129,31 +119,26 @@ export async function uploadBytes(bytes: Uint8Array<ArrayBuffer>, fileName: stri
     return url;
   }
 
-  const ownRefused = [...refused];
   const mayStill = () => {
     sameAccount();
     if (builtInMayTake(account, own.length > 0)) return;
     if (own.length === 0) throw new NotAllowedError("Nothing was uploaded: your media servers changed meanwhile. Try again.");
-    throw new NotAllowedError(`${own.length === 1 ? "Your media server did not take the file" : "None of your media servers took the file"}, and it was not sent anywhere else. ${endSentence(ownRefused.join("; "))}`);
+    throw new NotAllowedError(`${own.length === 1 ? "Your media server did not take the file" : "None of your media servers took the file"}, and it was not sent anywhere else. ${endSentence(refused.join("; "))}`);
   };
-  for (const service of UPLOAD_SERVICES) {
-    const host = new URL(service.url).hostname;
-    let url: string;
-    try {
-      mayStill();
-      url = await uploadToBuiltIn(service, bytes, fileName, type, account, mayStill);
-    } catch (err) {
-      sameAccount();
-      if (err instanceof NotAllowedError) throw err;
-      if (err instanceof NotSignedError) throw notSigned(host, err);
-      refused.push(`${host}: ${clipText(reason(err), 140)}`);
-      continue;
-    }
+  let url: string;
+  try {
+    mayStill();
+    url = await uploadToBuiltIn(bytes, fileName, type, account, mayStill);
+  } catch (err) {
     sameAccount();
-    sayWhereItWent(ownRefused, host);
-    return url;
+    if (err instanceof NotAllowedError) throw err;
+    if (err instanceof NotSignedError) throw notSigned(BUILT_IN_HOST, err);
+    const why = [...refused, `${BUILT_IN_HOST}: ${clipText(reason(err), 140)}`];
+    throw new Error(`The file was not uploaded. ${endSentence(why.join("; "))}`);
   }
-  throw new Error(`No media service took the file. ${endSentence(refused.join("; "))}`);
+  sameAccount();
+  sayWhereItWent(refused, BUILT_IN_HOST);
+  return url;
 }
 
 /** Refused by the user or their signer, or no answer: no other server is asked, since that would only ask the signer again. */
@@ -166,15 +151,15 @@ function sayWhereItWent(refused: string[], host: string): void {
   useToastStore.getState().addToast(`The file went to ${host}. ${endSentence(refused.join("; "))}`, "warning", { key: "upload:elsewhere" });
 }
 
-/** One of the services Vega knows by itself, with NIP-98 auth. Gives the file's address there, or rejects with why not. `mayStill` as for `uploadToBlossom`. */
-async function uploadToBuiltIn(service: UploadService, bytes: Uint8Array<ArrayBuffer>, fileName: string, mimeType: string, account: string | null, mayStill: () => void): Promise<string> {
-  const { body, contentType } = buildMultipart(service.field, bytes, fileName, mimeType);
+/** The service Vega knows by itself, with NIP-98 auth. Gives the file's address there, or rejects with why not. `mayStill` as for `uploadToBlossom`. */
+async function uploadToBuiltIn(bytes: Uint8Array<ArrayBuffer>, fileName: string, mimeType: string, account: string | null, mayStill: () => void): Promise<string> {
+  const { body, contentType } = buildMultipart("file", bytes, fileName, mimeType);
   const headers: Record<string, string> = { "Content-Type": contentType };
-  // Without a key the file goes without a signature: some services take one from anybody.
-  if (account && getNDK().signer) headers["Authorization"] = await signedInTime(nip98PostAuth(account, service.url, body));
+  // Without a key the file goes without a signature, and the service decides.
+  if (account && getNDK().signer) headers["Authorization"] = await signedInTime(nip98PostAuth(account, BUILT_IN_URL, body));
   mayStill();
 
-  const resp = await sendFile(service.url, { method: "POST", body, headers });
+  const resp = await sendFile(BUILT_IN_URL, { method: "POST", body, headers });
   if (resp.status >= 300 && resp.status < 400) throw new Error(REDIRECTS);
   if (!resp.ok) throw new Error(`it answered with an error (${resp.status})`);
 
@@ -188,7 +173,7 @@ async function uploadToBuiltIn(service: UploadService, bytes: Uint8Array<ArrayBu
   return url.href;
 }
 
-/** What a built-in service may answer. From outside, so nothing in it is sure to be there. */
+/** What the built-in service may answer. From outside, so nothing in it is sure to be there. */
 interface UploadAnswer {
   nip94_event?: { tags?: unknown[][] };
   status?: unknown;

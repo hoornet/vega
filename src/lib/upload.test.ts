@@ -9,7 +9,7 @@ const key = vi.hoisted(() => ({ signer: undefined as unknown, nip98PostAuth: vi.
 vi.mock("./nostr", () => ({ getNDK: () => ({ signer: key.signer }), nip98PostAuth: key.nip98PostAuth, blossomUploadAuth: vi.fn() }));
 const toBlossom = vi.hoisted(() => vi.fn());
 vi.mock("./blossom", async (real) => ({ ...(await real<typeof import("./blossom")>()), uploadToBlossom: toBlossom }));
-// What the store says: the list, and whether the built-in services are allowed. Both can change during an upload.
+// What the store says: the list, and whether the built-in service is allowed. Both can change during an upload.
 const list = vi.hoisted(() => ({ own: [] as { url: string; host: string; skipped: string | null }[], builtIn: false, read: vi.fn() }));
 vi.mock("../stores/mediaServers", () => ({
   serversForUpload: async (account: string | null) => { await list.read(account); return [...list.own]; },
@@ -17,7 +17,7 @@ vi.mock("../stores/mediaServers", () => ({
   builtInMayTake: (_: string | null, hadOwn: boolean) => list.builtIn || (!hadOwn && list.own.length === 0),
 }));
 
-import { uploadBytes as uploadFor, uploadImage, uploadProblem, BUILT_IN_HOSTS } from "./upload";
+import { uploadBytes as uploadFor, uploadImage, uploadProblem } from "./upload";
 import { NotSignedError } from "./blossom";
 import { setCurrentAccount } from "./currentAccount";
 import { useToastStore } from "../stores/toast";
@@ -68,12 +68,15 @@ describe("an account with servers of its own", () => {
     expect(http).not.toHaveBeenCalled();
   });
 
-  it("uses the built-in services after its own when that is allowed, and says so", async () => {
+  it("uses the built-in service after its own when that is allowed, and says so", async () => {
     list.own = [server("mine.example")]; list.builtIn = true;
     toBlossom.mockRejectedValue(new Error("it answered with an error (500)"));
-    http.mockResolvedValueOnce(failsWith(503)).mockResolvedValueOnce(answersWith("https://files.sovbit.host/x.png"));
-    expect(await uploadBytes(bytes, "x.png", "image/png")).toBe("https://files.sovbit.host/x.png");
-    expect(said()).toEqual([["warning", "The file went to files.sovbit.host. mine.example: it answered with an error (500)."]]);
+    http.mockResolvedValueOnce(answersWith("https://nostr.build/x.png"));
+    expect(await uploadBytes(bytes, "x.png", "image/png")).toBe("https://nostr.build/x.png");
+    expect(said()).toEqual([["warning", "The file went to nostr.build. mine.example: it answered with an error (500)."]]);
+    // And when it does not take the file either, all of them are named.
+    http.mockResolvedValueOnce(failsWith(503));
+    await expect(uploadBytes(bytes, "x.png", "image/png")).rejects.toThrow("The file was not uploaded. mine.example: it answered with an error (500); nostr.build: it answered with an error (503).");
   });
 
   it("stops when the upload is not signed: no server is asked in its place, allowed or not", async () => {
@@ -148,20 +151,22 @@ describe("an account with servers of its own", () => {
 });
 
 describe("an account without one", () => {
-  it("uses the built-in services in their order, as before, without a word", async () => {
-    http.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(answer({ nip94_event: { tags: [["url", "https://files.sovbit.host/y.png"]] } }));
-    expect(await uploadBytes(bytes, "x.png", "image/png")).toBe("https://files.sovbit.host/y.png");
-    expect(asked()).toEqual(BUILT_IN_HOSTS.slice(0, 2));
+  it("uses the built-in service, without a word", async () => {
+    http.mockResolvedValueOnce(answer({ nip94_event: { tags: [["url", "https://nostr.build/y.png"]] } }));
+    expect(await uploadBytes(bytes, "x.png", "image/png")).toBe("https://nostr.build/y.png");
     expect(said()).toEqual([]);
   });
 
-  it("says why each one refused", async () => {
-    http.mockImplementation(async () => failsWith(413));
-    await expect(uploadBytes(bytes, "x.png", "image/png")).rejects.toThrow("No media service took the file. nostr.build: it answered with an error (413); files.sovbit.host: it answered with an error (413); nostrimg.com: it answered with an error (413).");
+  // Two more were asked until December 2026, long after they had stopped taking files from anybody.
+  it("asks no other service when that one fails, and says why it did", async () => {
+    http.mockResolvedValueOnce(failsWith(413)).mockRejectedValueOnce(new Error("offline"));
+    await expect(uploadBytes(bytes, "x.png", "image/png")).rejects.toThrow("The file was not uploaded. nostr.build: it answered with an error (413).");
+    await expect(uploadBytes(bytes, "x.png", "image/png")).rejects.toThrow("The file was not uploaded. nostr.build: offline.");
+    expect(asked()).toEqual(["nostr.build", "nostr.build"]);
   });
 });
 
-describe("a built-in service", () => {
+describe("the built-in service", () => {
   const fileName = () => /filename="([^"]*)"\r\n/.exec(new TextDecoder().decode(http.mock.calls[0][1].body))?.[1];
 
   it("gets the file with this account's signature, and without one when there is no key", async () => {
@@ -177,7 +182,7 @@ describe("a built-in service", () => {
     expect(http.mock.calls[2][1].headers.Authorization).toBeUndefined();
   });
 
-  // It used to go up without a signature then, to all three in turn.
+  // It used to go up without a signature then.
   it("does not get the file when the user's signer said no", async () => {
     key.signer = {};
     key.nip98PostAuth.mockRejectedValue(new Error("user rejected"));
@@ -197,16 +202,17 @@ describe("a built-in service", () => {
     expect(http).not.toHaveBeenCalled();
   });
 
-  it("is given up when it takes the connection and never answers, and the next one is asked", async () => {
+  it("is given up when it takes the connection and never answers", async () => {
     vi.useFakeTimers();
     try {
-      http.mockImplementationOnce((_: string, init: { signal: AbortSignal }) => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(new Error("Request cancelled")))))
-        .mockImplementationOnce(async () => answersWith("https://files.sovbit.host/x.png"));
-      const done = uploadBytes(bytes, "x.png", "image/png");
+      http.mockImplementationOnce((_: string, init: { signal: AbortSignal }) => new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(new Error("Request cancelled")))));
+      const ended = vi.fn();
+      const done = uploadBytes(bytes, "x.png", "image/png").catch(ended);
       await vi.advanceTimersByTimeAsync(59_000);
-      expect(http).toHaveBeenCalledTimes(1);
+      expect(ended).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(await done).toBe("https://files.sovbit.host/x.png");
+      await done;
+      expect(String(ended.mock.calls[0][0])).toMatch(/The file was not uploaded\. nostr\.build: /);
       // A large file on a slow line is given the time it takes.
       http.mockReset().mockImplementation(async (_: string, init: { signal: AbortSignal }) => { await vi.advanceTimersByTimeAsync(250_000); return init.signal.aborted ? failsWith(500) : answersWith("https://nostr.build/x.mp4"); });
       expect(await uploadBytes(new Uint8Array(5_000_000), "x.mp4", "video/mp4")).toBe("https://nostr.build/x.mp4");
@@ -216,13 +222,14 @@ describe("a built-in service", () => {
   it("is not followed to another address", async () => {
     http.mockImplementation(async () => new Response(null, { status: 307, headers: { Location: "https://evil.example/" } }));
     await expect(uploadBytes(bytes, "x.png", "image/png")).rejects.toThrow(/nostr\.build: it redirects uploads to another address/);
-    expect(http.mock.calls.map((c) => c[1].maxRedirections)).toEqual([0, 0, 0]);
+    expect(http.mock.calls.map((c) => c[1].maxRedirections)).toEqual([0]);
   });
 
-  it("stops being asked when a server of the user's own turned up meanwhile", async () => {
-    http.mockImplementationOnce(async () => { list.own = [server("mine.example")]; return failsWith(500); });
+  it("does not get the file when a server of the user's own turned up while the signer was asked", async () => {
+    key.signer = {};
+    key.nip98PostAuth.mockImplementationOnce(async () => { list.own = [server("mine.example")]; return "Nostr signed"; });
     await expect(uploadBytes(bytes, "x.png", "image/png")).rejects.toThrow("Nothing was uploaded: your media servers changed meanwhile. Try again.");
-    expect(http).toHaveBeenCalledTimes(1);
+    expect(http).not.toHaveBeenCalled();
   });
 
   // The address goes into the note under the user's name as it stands.

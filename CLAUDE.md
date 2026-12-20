@@ -147,7 +147,7 @@ Vega is shipped through channels that carry our name: the AUR, winget, GitHub re
 - Rust commands must return `Result<T, String>`
 - OS keychain via `keyring` crate — `store_nsec`, `load_nsec`, `delete_nsec` commands
 - SQLite note/profile cache via `rusqlite`
-- File uploads handled entirely in TypeScript (Rust upload_file removed in v0.7.0): to the account's Blossom servers, or the built-in services with NIP-98 auth
+- File uploads handled entirely in TypeScript (Rust upload_file removed in v0.7.0): to the account's Blossom servers, or the built-in service with NIP-98 auth
 - Future: lightning node integration
 
 ## Key Conventions (from AGENTS.md)
