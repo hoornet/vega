@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { NDKEvent, NDKFilter, NDKKind, NDKSubscription, NDKSubscriptionCacheUsage } from "@nostr-dev-kit/ndk";
-import { connectToRelays, relaysToAsk, ensureConnected, resetNDK, fetchGlobalFeed, fetchBatchEngagement, fetchTrendingCandidates, getNDK, isLocalRelayUrl, isPoolSilent, stopSubscription } from "../lib/nostr";
+import { connectToRelays, relaysToAsk, builtInRelayTest, ensureConnected, resetNDK, fetchGlobalFeed, fetchBatchEngagement, fetchTrendingCandidates, getNDK, isLocalRelayUrl, isPoolSilent, stopSubscription } from "../lib/nostr";
 import { seedReactionsCache } from "../hooks/useReactions";
 import { useToastStore } from "./toast";
 import { useWoTStore } from "./wot";
@@ -193,9 +193,11 @@ export const useFeedStore = create<FeedState>((set, get) => ({
           const { useUserStore } = await import("./user");
           // The catch-up waits for the whole list. It marks everything up to
           // now as synced, whoever it asked: what only a slower relay holds
-          // would never be fetched again. Nor would the notes of people the
-          // follow list, still loading, does not name yet.
-          relaysToAsk(getNDK(), 15_000, 15_000).then(() => {
+          // would never be fetched again. With nobody there to ask it does not
+          // run, and the next start fetches what this one could not.
+          relaysToAsk(getNDK(), 15_000, 15_000).then((up) => {
+            const isBuiltIn = builtInRelayTest();
+            if (up.every((relay) => isBuiltIn(relay.url))) return;
             const { pubkey, follows } = useUserStore.getState();
             if (pubkey) return syncToLocalRelay(pubkey, follows);
           }).catch((err) =>
