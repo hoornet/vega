@@ -17,7 +17,7 @@ paths:
 - **Article reader** — bundled reading face (Literata), a measure that follows the window, standfirst, author card and "More from" the writer at the end, reading time, bookmark, like, zap, repost, comment; see "Long-form reading" below
 - **Article search** — NIP-50 + hashtag search for kind 30023 articles
 - **Article cards** — byline, serif title, two lines of summary, reading time, two tags, Save, a small cover; one component for Articles, profiles, the reading list, search and the Trending feed
-- **Media uploads to your own Blossom servers** (kind 10063 list, BUD-02 upload), in Settings under Account; without one, the built-in services (nostr.build, files.sovbit.host, nostrimg.com — see `src/lib/upload.ts` for the current list) with **NIP-98 HTTP Auth**. See "Media uploads and Blossom servers"
+- **Media uploads to your own Blossom servers** (kind 10063 list, BUD-02 upload), in Settings under Account; without one, the built-in service (nostr.build, `BUILT_IN_URL` in `src/lib/upload.ts`) with **NIP-98 HTTP Auth**. See "Media uploads and Blossom servers"
 - Zaps: NWC wallet connect (NIP-47) + NIP-57 via NDKZapper
 - **Advanced search** — query parser with modifiers: `by:author`, `mentions:npub`, `kind:N`, `is:article`, `has:image`, `since:date`, `until:date`, `#hashtag`, `"phrase"`, boolean `OR`; NIP-05 resolution; client-side content filters; search help panel
 - Search: NIP-50 full-text, hashtag (#t filter), people, articles, **npub/nprofile direct navigation**
