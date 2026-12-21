@@ -8,8 +8,9 @@ type Up = { url: string }[];
 const net = vi.hoisted(() => ({ everyRelay: (_up: { url: string }[]) => {} }));
 const sync = vi.hoisted(() => vi.fn(async (_pubkey: string, _follows: string[]) => {}));
 const relaysToAsk = vi.hoisted(() => vi.fn());
+const getNDK = vi.hoisted(() => () => ({ pool: { relays: new Map() }, connect: async () => {} }));
 vi.mock("../lib/nostr", () => ({
-  getNDK: () => ({ pool: { relays: new Map() }, connect: async () => {} }),
+  getNDK,
   isLocalRelayUrl: () => false, builtInRelayTest: () => (url: string) => url.startsWith("ws://127."), isPoolSilent: () => false, resetNDK: vi.fn(async () => {}),
   connectToRelays: async () => {}, relaysToAsk,
   ensureConnected: vi.fn(), fetchGlobalFeed: vi.fn(), fetchBatchEngagement: vi.fn(), fetchTrendingCandidates: vi.fn(),
@@ -45,8 +46,9 @@ describe("the start, with the built-in relay on", () => {
     const useFeedStore = await start();
     expect(useFeedStore.getState().connected).toBe(true);
     expect(sync).not.toHaveBeenCalled();
-    // Fifteen seconds for every relay, also once the first one is up.
-    expect(relaysToAsk.mock.calls[0].slice(1)).toEqual([15_000, 15_000]);
+    // Fifteen seconds for every relay, also once the first one is up. On whichever instance is
+    // current: a reset in those seconds replaces it, and the old one's relays go down.
+    expect(relaysToAsk.mock.calls[0]).toEqual([getNDK, 15_000, 15_000]);
 
     user.follows = ["someone"];
     await relaysUp(NETWORK, BUILT_IN);

@@ -30,6 +30,28 @@ describe("resetNDK", () => {
     expect(core.getNDK()).not.toBe(before);
   }, 20_000);
 
+  it("goes on a moment after the first relay is up when another one is down", async () => {
+    vi.useFakeTimers();
+    try {
+      const core = await import("./core");
+      const { default: NDK, NDKRelay } = await import("@nostr-dev-kit/ndk");
+      // NDK as it is with a dead relay in the list: `connect()` never resolves.
+      vi.spyOn(NDK.prototype, "connect").mockReturnValue(new Promise<void>(() => {}));
+      vi.spyOn(NDKRelay.prototype, "connected", "get").mockImplementation(function (this: { url: string }) {
+        return this.url === "wss://relay-a.invalid/";
+      });
+      const started = Date.now();
+      let took = -1;
+      void core.resetNDK().then(() => { took = Date.now() - started; });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(took).toBeGreaterThanOrEqual(1200);
+      expect(took).toBeLessThan(1500);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("keeps the signer across the reset", async () => {
     const core = await import("./core");
     const { NDKPrivateKeySigner } = await import("@nostr-dev-kit/ndk");

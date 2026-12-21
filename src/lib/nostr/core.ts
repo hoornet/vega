@@ -985,10 +985,15 @@ function waitForConnectedRelay(instance: NDK, timeoutMs: number): Promise<void> 
  *
  * The rest get as long again as the first one took, and never less than
  * `settleMs`: over Tor the first takes seconds, and so do the others.
+ *
+ * Pass `getNDK` itself, not what it returns, for a wait that a reset may cross
+ * (the Relay reach switch, "Try again"): `resetNDK` disconnects the old pool's
+ * relays and makes a new one, so a wait on the old instance ends with nobody up.
  */
-export function relaysToAsk(instance: NDK, maxWaitMs = 5000, settleMs = 1200): Promise<NDKRelay[]> {
+export function relaysToAsk(instance: NDK | (() => NDK), maxWaitMs = 5000, settleMs = 1200): Promise<NDKRelay[]> {
+  const current = typeof instance === "function" ? instance : () => instance;
   return settledRelays(
-    () => Array.from(instance.pool?.relays?.values() ?? []),
+    () => Array.from(current().pool?.relays?.values() ?? []),
     (relay) => !isLocalRelayUrl(relay.url),
     maxWaitMs,
     settleMs,
