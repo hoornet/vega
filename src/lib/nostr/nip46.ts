@@ -78,7 +78,10 @@ function isTimeout(err: unknown): boolean {
  * A subscription that is ready only after its attempt is over (the attempt timed out with no relay
  * up, then the relays came) is not handed back: NDK would then send `connect` again, with a
  * one-time secret that the next attempt may already have used, and take that subscription for its
- * own. It stays open and unused.
+ * own. It is left open, not stopped: NDK can stop waiting with a relay still to send its EOSE, and
+ * a stop then leaves that relay's part behind (the orphan subscriptions rule), in the signer's own
+ * pool, which Vega's sweep does not cover. The answers it passes on a second time are ignored: NDK
+ * takes the first, and `connectOnce` one approval request.
  */
 function listenPastRelaysThatAreDown(signer: NDKNip46Signer): void {
   const rpc = signer.rpc;

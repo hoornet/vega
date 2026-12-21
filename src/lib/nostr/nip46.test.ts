@@ -606,6 +606,39 @@ describe("a bunker link with a relay that is down (#312)", () => {
     }
   });
 
+  // The copy of the set, through NDK's own subscription: NDK has to take the set as it subscribes,
+  // or the relay that is down is asked as well once the signer's set is put back.
+  it("has NDK subscribe on the relays that are up only, and leaves the signer's set whole", async () => {
+    vi.useRealTimers();
+    const ndk = new NDK({ enableOutboxModel: false });
+    const up = "wss://relay-a.invalid/", down = "wss://relay-b.invalid/";
+    const signer = NDKNip46Signer.bunker(
+      ndk,
+      `bunker://${"ab".repeat(32)}?relay=wss%3A%2F%2Frelay-a.invalid&relay=wss%3A%2F%2Frelay-b.invalid`,
+    );
+    const rpc = signer.rpc as unknown as { relaySet: NDKRelaySet };
+    const relaySet = rpc.relaySet;
+    const relays = [...relaySet.relays];
+    const connected = vi.spyOn(NDKRelay.prototype, "connected", "get").mockImplementation(function (this: NDKRelay) {
+      return this.url === up;
+    });
+    const asked: string[] = [];
+    const subscribe = vi.spyOn(NDKRelay.prototype, "subscribe").mockImplementation(function (this: NDKRelay) {
+      asked.push(this.url);
+    });
+    try {
+      // Nobody answers, so the subscription is never ready and the attempt runs out.
+      await expect(connectWithTimeout(signer, { timeoutMs: 2000, attempts: 1 })).rejects.toThrow(/didn't respond/);
+      expect(asked).toEqual([up]);
+      expect(rpc.relaySet).toBe(relaySet);
+      expect([...relaySet.relays].map((r) => r.url)).toEqual([up, down]);
+    } finally {
+      connected.mockRestore();
+      subscribe.mockRestore();
+      for (const relay of relays) relay.disconnect();
+    }
+  }, 10_000);
+
   it("does the same for the relays the signer moves the connection to", async () => {
     const a = relay("wss://a.example/", true);
     const c = relay("wss://c.example/", true), d = relay("wss://d.example/", false);
