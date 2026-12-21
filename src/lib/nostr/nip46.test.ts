@@ -6,6 +6,8 @@ import {
   reconnectWithTimeout,
   NIP46_APPROVAL_TIMEOUT_MS,
   NIP46_RELAY_WAIT_MS,
+  NIP46_NO_RELAY_MESSAGE,
+  namesNoRelay,
   acceptSecretEchoAsAck,
   forgetPendingClientKey,
   pendingClientKeyFor,
@@ -658,5 +660,41 @@ describe("a bunker link with a relay that is down (#312)", () => {
     expect(await connect(signer)).toMatchObject({ result: user });
     expect(subscribedTo).toEqual([[a.url], [c.url]]);
     expect(d.subscribe).toHaveBeenCalled();
+  });
+});
+
+describe("a bunker link that names no relay", () => {
+  const link = `bunker://${"ab".repeat(32)}?secret=once`;
+
+  it("is refused at once, in words that say what is wrong", async () => {
+    const signer = NDKNip46Signer.bunker(new NDK({ enableOutboxModel: false }), link);
+    const started = Date.now();
+    const error = await loginWithTimeout(signer).then(() => null, (e: Error) => e);
+    expect(error?.message).toBe(NIP46_NO_RELAY_MESSAGE);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(explainBunkerConnectError(error)).toBe(NIP46_NO_RELAY_MESSAGE);
+  });
+
+  it("and so is a session saved from one, with or without its secret", async () => {
+    const signer = NDKNip46Signer.bunker(new NDK({ enableOutboxModel: false }), link);
+    const error = await reconnectWithTimeout(signer).then(() => null, (e: Error) => e);
+    expect(error?.message).toBe(NIP46_NO_RELAY_MESSAGE);
+    expect(signer.secret).toBe("once");
+  });
+
+  it("is not said of a link with a relay, a NIP-05 address before its lookup, or a signer with no list", () => {
+    const ndk = new NDK({ enableOutboxModel: false });
+    const withRelay = NDKNip46Signer.bunker(ndk, `bunker://${"ab".repeat(32)}?relay=wss%3A%2F%2Frelay.invalid&secret=once`);
+    const nip05 = NDKNip46Signer.bunker(ndk, "someone@example.invalid");
+    try {
+      expect(namesNoRelay(NDKNip46Signer.bunker(ndk, link))).toBe(true);
+      expect(namesNoRelay(withRelay)).toBe(false);
+      expect(namesNoRelay(nip05)).toBe(false);
+      // No list at all: NDK makes no pool of the signer's own and uses the main one.
+      expect(namesNoRelay({ bunkerPubkey: "ab".repeat(32), relayUrls: undefined })).toBe(false);
+    } finally {
+      const { pool } = withRelay.rpc as unknown as { pool: { relays: Map<string, NDKRelay> } };
+      for (const relay of pool.relays.values()) relay.disconnect();
+    }
   });
 });
