@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import NDK, { NDKNip46Signer, NDKNostrRpc, NDKRelay } from "@nostr-dev-kit/ndk";
+import NDK, { NDKNip46Signer, NDKNostrRpc, NDKRelay, NDKSubscription, type NDKRelaySet } from "@nostr-dev-kit/ndk";
 import {
   connectWithTimeout,
   loginWithTimeout,
@@ -530,6 +530,31 @@ describe("a bunker link with a relay that is down (#312)", () => {
     expect(subscribedTo).toEqual([[a.url, b.url]]);
     expect([...rpc.relaySet.relays]).toEqual([a, b]);
     expect(NIP46_RELAY_WAIT_MS).toBeLessThan(15_000);
+  });
+
+  // The fakes above use NDK's names. This holds those names to NDK's own objects, so that an NDK
+  // that keeps them elsewhere brings #312 back as a failing test, not as a login that hangs.
+  it("finds the relay set, the relays and the subscription's filters where NDK keeps them", () => {
+    vi.useRealTimers();
+    const ndk = new NDK({ enableOutboxModel: false });
+    const signer = NDKNip46Signer.bunker(
+      ndk,
+      `bunker://${"ab".repeat(32)}?relay=wss%3A%2F%2Frelay-a.invalid&relay=wss%3A%2F%2Frelay-b.invalid`,
+    );
+    const { relaySet } = signer.rpc as unknown as { relaySet?: NDKRelaySet };
+    const relays = [...(relaySet?.relays ?? [])];
+    try {
+      expect(relays.map((r) => r.url)).toEqual(["wss://relay-a.invalid/", "wss://relay-b.invalid/"]);
+      expect(typeof signer.rpc.subscribe).toBe("function");
+      expect(relays[0]).toBeInstanceOf(NDKRelay);
+      expect(typeof relays[0].connected).toBe("boolean");
+      expect(typeof relays[0].subscribe).toBe("function");
+      const sub = new NDKSubscription(ndk, { kinds: [24133] }, { relaySet });
+      expect(sub).toHaveProperty("relayFilters");
+      expect(sub.filters).toEqual([{ kinds: [24133] }]);
+    } finally {
+      for (const relay of relays) relay.disconnect();
+    }
   });
 
   it("does the same for the relays the signer moves the connection to", async () => {
