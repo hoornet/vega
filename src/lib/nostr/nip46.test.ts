@@ -447,21 +447,32 @@ describe("a bunker link with a relay that is down (#312)", () => {
   const user = { pubkey: "cd".repeat(32) };
 
   /**
-   * NDK's part, as far as it matters here: the subscription for the signer's answers is ready (its
-   * EOSE) only when every relay in the set has answered, which a relay that is down never does, and
-   * `connect` goes out after that. `moveTo` stands for `switch_relays`: NDK builds a new set and
-   * subscribes again before the login is over.
+   * NDK's part, as far as it matters here. NDK reads the relay set once, as it subscribes. The
+   * subscription is ready (its EOSE) when every relay in it has answered, or two that are half the
+   * relays up; with one of two relays up neither happens. This stand-in is stricter: ready once
+   * every relay in its set is up (`bringUp` checks again), or never with `answers: false`. Then
+   * `connect` goes out, counted by `connects`. `moveTo` stands for `switch_relays`: NDK builds a
+   * new set and subscribes again before the login is over.
    */
-  function signerWith(relays: FakeRelay[], moveTo?: FakeRelay[]) {
+  function signerWith(relays: FakeRelay[], { moveTo, answers = true }: { moveTo?: FakeRelay[]; answers?: boolean } = {}) {
     const subscribedTo: string[][] = [];
     const sub = { filters: [{ kinds: [24133] }], relayFilters: new Map<string, unknown>() };
+    const waiting: Array<() => boolean> = [];
+    let connects = 0;
     const rpc = {
       relaySet: { relays: new Set(relays) },
       subscribe: () => {
         const set = [...rpc.relaySet.relays];
         subscribedTo.push(set.map((r) => r.url));
         for (const r of set) sub.relayFilters.set(r.url, sub.filters);
-        return set.every((r) => r.connected) ? Promise.resolve(sub) : new Promise(() => {});
+        return new Promise((resolve) => {
+          const check = () => {
+            if (!answers || !set.every((r) => r.connected)) return false;
+            resolve(sub);
+            return true;
+          };
+          if (!check()) waiting.push(check);
+        });
       },
     };
     const signer = {
@@ -473,10 +484,15 @@ describe("a bunker link with a relay that is down (#312)", () => {
           rpc.relaySet = { relays: new Set(moveTo) };
           await signer.rpc.subscribe();
         }
+        connects++;
         return user;
       },
     };
-    return { signer: signer as unknown as NDKNip46Signer, rpc, subscribedTo, sub };
+    const bringUp = (r: FakeRelay) => {
+      r.connected = true;
+      for (const check of waiting.splice(0)) if (!check()) waiting.push(check);
+    };
+    return { signer: signer as unknown as NDKNip46Signer, rpc, subscribedTo, sub, bringUp, connects: () => connects };
   }
 
   async function connect(signer: NDKNip46Signer) {
@@ -502,6 +518,39 @@ describe("a bunker link with a relay that is down (#312)", () => {
     expect([...rpc.relaySet.relays]).toEqual(expect.arrayContaining([up, down]));
     expect(down.subscribe).toHaveBeenCalledWith(sub, sub.filters);
     expect(up.subscribe).not.toHaveBeenCalled();
+  });
+
+  it("keeps every relay of the link in the set requests go to while the subscription waits", async () => {
+    // The relay that is up dropped before its EOSE: NDK may never finish that subscription.
+    const up = relay("wss://up.example/", true), down = relay("wss://down.example/", false);
+    const { signer, rpc, subscribedTo } = signerWith([up, down], { answers: false });
+    const outcome = await connect(signer);
+    expect(outcome).toMatchObject({ error: expect.objectContaining({ message: expect.stringMatching(/didn't respond/) }) });
+    expect(subscribedTo).toEqual([[up.url]]);
+    expect([...rpc.relaySet.relays]).toEqual([up, down]);
+  });
+
+  it("does not let an attempt that timed out send `connect` once its relays come", async () => {
+    const a = relay("wss://a.example/", false), b = relay("wss://b.example/", false);
+    const { signer, subscribedTo, bringUp, connects } = signerWith([a, b]);
+    // Nothing up within the wait, so the first attempt subscribes on both, then runs out of time.
+    setTimeout(() => bringUp(a), NIP46_RELAY_WAIT_MS + 1000);
+    setTimeout(() => bringUp(b), 30_000);
+    const outcome = connectWithTimeout(signer, { attempts: 2, timeoutMs: NIP46_RELAY_WAIT_MS + 3000 });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(outcome).resolves.toBe(user);
+    // The second leaves the one still down out.
+    expect(subscribedTo).toEqual([[a.url, b.url], [a.url]]);
+    expect(connects()).toBe(1);
+    // The first attempt's subscription is ready now, and nothing follows from it.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(connects()).toBe(1);
+  });
+
+  it("does not wait for a link that names no relay", async () => {
+    const { signer, subscribedTo } = signerWith([]);
+    expect(await connect(signer)).toMatchObject({ result: user, ms: 0 });
+    expect(subscribedTo).toEqual([[]]);
   });
 
   it("does not wait when every relay is up", async () => {
@@ -560,7 +609,7 @@ describe("a bunker link with a relay that is down (#312)", () => {
   it("does the same for the relays the signer moves the connection to", async () => {
     const a = relay("wss://a.example/", true);
     const c = relay("wss://c.example/", true), d = relay("wss://d.example/", false);
-    const { signer, subscribedTo } = signerWith([a], [c, d]);
+    const { signer, subscribedTo } = signerWith([a], { moveTo: [c, d] });
     expect(await connect(signer)).toMatchObject({ result: user });
     expect(subscribedTo).toEqual([[a.url], [c.url]]);
     expect(d.subscribe).toHaveBeenCalled();

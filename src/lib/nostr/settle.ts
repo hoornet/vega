@@ -6,7 +6,7 @@ import type { NDKRelay } from "@nostr-dev-kit/ndk";
  * Returns as soon as every relay is up. Otherwise, once the first relay that `counts` is up, the
  * others get a moment more: `settleMs`, or as long again as the first one took, since over Tor
  * the first takes seconds and so do the others. After `maxWaitMs` it returns whatever is up,
- * which can be nothing.
+ * which can be nothing. An empty list is never "every relay up": it waits the whole `maxWaitMs`.
  *
  * The start uses it for the relay list (`relaysToAsk`, #311), counting only relays other than the
  * built-in one. A bunker login uses it for the relays in the link (#312), where every relay counts.
