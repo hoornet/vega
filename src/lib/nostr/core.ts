@@ -2,6 +2,7 @@ import NDK, { NDKEvent, NDKFilter, NDKRelay, NDKRelaySet, NDKRelayStatus, NDKSub
 import { debug } from "../debug";
 import { clipText } from "../utils";
 import { recordFetchOutcome } from "./fetchTotals";
+import { settledRelays } from "./settle";
 import { useToastStore, goToView } from "../../stores/toast";
 import { useRelayListShare } from "../../stores/relayListShare";
 import { guardIncomingEvents } from "./authentic";
@@ -985,20 +986,13 @@ function waitForConnectedRelay(instance: NDK, timeoutMs: number): Promise<void> 
  * The rest get as long again as the first one took, and never less than
  * `settleMs`: over Tor the first takes seconds, and so do the others.
  */
-export async function relaysToAsk(instance: NDK, maxWaitMs = 5000, settleMs = 1200): Promise<NDKRelay[]> {
-  const started = Date.now();
-  let firstRemoteUpAt: number | null = null;
-  for (;;) {
-    const all = Array.from(instance.pool?.relays?.values() ?? []);
-    const up = all.filter((r) => r.connected);
-    const now = Date.now();
-    if (up.some((r) => !isLocalRelayUrl(r.url))) {
-      firstRemoteUpAt ??= now;
-      if (up.length === all.length || now - firstRemoteUpAt >= Math.max(settleMs, firstRemoteUpAt - started)) return up;
-    }
-    if (now - started >= maxWaitMs) return up;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
+export function relaysToAsk(instance: NDK, maxWaitMs = 5000, settleMs = 1200): Promise<NDKRelay[]> {
+  return settledRelays(
+    () => Array.from(instance.pool?.relays?.values() ?? []),
+    (relay) => !isLocalRelayUrl(relay.url),
+    maxWaitMs,
+    settleMs,
+  );
 }
 
 /**
