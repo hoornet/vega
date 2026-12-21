@@ -322,7 +322,7 @@ describe("where a file may go", () => {
     expect(builtInMayTake("me", true)).toBe(true);
   });
 
-  it("is the built-in services for an account the relays say has no list, and for nobody signed in", async () => {
+  it("is the built-in service for an account the relays say has no list, and for nobody signed in", async () => {
     await signIn("me");
     expect(await own()).toEqual([]);
     expect(builtInMayTake("me", false)).toBe(true);
@@ -331,7 +331,7 @@ describe("where a file may go", () => {
   });
 
   // An address Vega cannot use says the same as one it can: this person keeps their files somewhere of their own.
-  it("is not the built-in services for an account whose one server Vega cannot use", async () => {
+  it("is not the built-in service for an account whose one server Vega cannot use", async () => {
     for (const url of ["http://nas.example", "https://me:secret@a.example", "nonsense"]) {
       relaysHold(servers(url));
       await signIn("me");
@@ -425,7 +425,7 @@ describe("where a file may go", () => {
   });
 
   // A relay that wants a sign-in to read never finishes its answer; people with one in their list could not post a picture.
-  it("is the built-in services when one relay says there is no list and another never answers", async () => {
+  it("is the built-in service when one relay says there is no list and another never answers", async () => {
     oneStaysSilent();
     await signIn("me");
     expect(await own()).toEqual([]);
@@ -464,7 +464,7 @@ describe("where a file may go", () => {
   });
 
   // Written as "false" it would not fit, and the old "true" would be back at the next start.
-  it("takes the permission for the built-in services back for good with storage full", async () => {
+  it("takes the permission for the built-in service back for good with storage full", async () => {
     relaysHold(servers(A));
     await signIn("me");
     state().setBuiltInToo(true);

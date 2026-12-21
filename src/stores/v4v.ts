@@ -42,7 +42,7 @@ interface V4VState extends V4VPersistedState {
   currentEpisodeSats: number;
   /** Of those, sats whose request went out but whose wallet answer never came: counted, since the sats left. */
   unconfirmedSats: number;
-  /** The last payment that did not go out, for the dashboard; a toast says it once per episode and recipient. */
+  /** The last payment that did not go out, for the dashboard; a toast says it once per stream or boost, and recipient. */
   lastFailure: { recipient: string; reason: string; at: number } | null;
   capReachedReason: string | null; // Set when a cap stops streaming
   /** Where the current round of streaming payments stands, for the countdown; null when not streaming. */

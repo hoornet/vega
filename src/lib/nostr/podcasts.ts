@@ -1,7 +1,6 @@
 import { NDKEvent, NDKFilter, NDKKind } from "@nostr-dev-kit/ndk";
 import { signAs } from "./signer";
-import { getNDK, fetchFromRelay, builtInRelayTest, publishToNetwork } from "./core";
-import { relaysToAsk } from "./social";
+import { getNDK, fetchFromRelay, builtInRelayTest, publishToNetwork, relaysToAsk } from "./core";
 import type { PodcastShow } from "../../types/podcast";
 
 const KIND_BOOKMARK_SET = 30003 as NDKKind;

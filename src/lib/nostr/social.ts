@@ -1,8 +1,7 @@
 import { NDKEvent, NDKFilter, NDKKind, NDKUserProfile, profileFromEvent } from "@nostr-dev-kit/ndk";
 import { signAs } from "./signer";
-import { fetchReplaceableList, publishReplaceableList, relaysToAsk } from "./lists";
-export { relaysToAsk };
-import { getNDK, fetchWithTimeout, fetchFromRelay, builtInRelayTest, FEED_TIMEOUT, publishToNetwork } from "./core";
+import { fetchReplaceableList, publishReplaceableList } from "./lists";
+import { getNDK, fetchWithTimeout, fetchFromRelay, builtInRelayTest, FEED_TIMEOUT, publishToNetwork, relaysToAsk } from "./core";
 import {
   type ContactListResult,
   type ContactListSnapshot,
