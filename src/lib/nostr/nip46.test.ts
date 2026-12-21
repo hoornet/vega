@@ -1,10 +1,11 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
-import NDK, { NDKNip46Signer, NDKNostrRpc } from "@nostr-dev-kit/ndk";
+import NDK, { NDKNip46Signer, NDKNostrRpc, NDKRelay } from "@nostr-dev-kit/ndk";
 import {
   connectWithTimeout,
   loginWithTimeout,
   reconnectWithTimeout,
   NIP46_APPROVAL_TIMEOUT_MS,
+  NIP46_RELAY_WAIT_MS,
   acceptSecretEchoAsAck,
   forgetPendingClientKey,
   pendingClientKeyFor,
@@ -379,6 +380,8 @@ describe("Vega's name in `connect`", () => {
     sent = [];
     answer = () => ({ result: "ack" });
     vi.spyOn(NDKNostrRpc.prototype, "subscribe").mockResolvedValue({ stop() {} } as never);
+    // The relay in the link is up, so nothing waits for it (#312); this is about what `connect` carries.
+    vi.spyOn(NDKRelay.prototype, "connected", "get").mockReturnValue(true);
     vi.spyOn(NDKNostrRpc.prototype, "sendRequest").mockImplementation((_to, method, params = [], _kind, cb) => {
       sent.push({ method, params });
       const connects = sent.filter((r) => r.method === "connect").length;
@@ -432,5 +435,109 @@ describe("Vega's name in `connect`", () => {
     answer = () => ({ result: "ack" });
     await connectWithTimeout(signer);
     expect(connects()).toEqual([["", "once"]]);
+  });
+});
+
+describe("a bunker link with a relay that is down (#312)", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  interface FakeRelay { url: string; connected: boolean; subscribe: ReturnType<typeof vi.fn> }
+  const relay = (url: string, connected: boolean): FakeRelay => ({ url, connected, subscribe: vi.fn() });
+  const user = { pubkey: "cd".repeat(32) };
+
+  /**
+   * NDK's part, as far as it matters here: the subscription for the signer's answers is ready (its
+   * EOSE) only when every relay in the set has answered, which a relay that is down never does, and
+   * `connect` goes out after that. `moveTo` stands for `switch_relays`: NDK builds a new set and
+   * subscribes again before the login is over.
+   */
+  function signerWith(relays: FakeRelay[], moveTo?: FakeRelay[]) {
+    const subscribedTo: string[][] = [];
+    const sub = { filters: [{ kinds: [24133] }], relayFilters: new Map<string, unknown>() };
+    const rpc = {
+      relaySet: { relays: new Set(relays) },
+      subscribe: () => {
+        const set = [...rpc.relaySet.relays];
+        subscribedTo.push(set.map((r) => r.url));
+        for (const r of set) sub.relayFilters.set(r.url, sub.filters);
+        return set.every((r) => r.connected) ? Promise.resolve(sub) : new Promise(() => {});
+      },
+    };
+    const signer = {
+      ...emitter(),
+      rpc,
+      blockUntilReady: async () => {
+        await signer.rpc.subscribe();
+        if (moveTo) {
+          rpc.relaySet = { relays: new Set(moveTo) };
+          await signer.rpc.subscribe();
+        }
+        return user;
+      },
+    };
+    return { signer: signer as unknown as NDKNip46Signer, rpc, subscribedTo, sub };
+  }
+
+  async function connect(signer: NDKNip46Signer) {
+    const started = Date.now();
+    const outcome = connectWithTimeout(signer, { attempts: 1 }).then(
+      (result) => ({ result, ms: Date.now() - started }),
+      (error: Error) => ({ error, ms: Date.now() - started }),
+    );
+    await vi.advanceTimersByTimeAsync(20_000);
+    return outcome;
+  }
+
+  it.each([["last", false], ["first", true]])("asks the signer without it, listed %s", async (_where, first) => {
+    const up = relay("wss://up.example/", true), down = relay("wss://down.example/", false);
+    const { signer, rpc, subscribedTo, sub } = signerWith(first ? [down, up] : [up, down]);
+    const outcome = await connect(signer);
+    expect(outcome).toMatchObject({ result: user });
+    // The moment the start gives the others, and no more.
+    expect(outcome.ms).toBeGreaterThanOrEqual(1200);
+    expect(outcome.ms).toBeLessThan(1500);
+    expect(subscribedTo).toEqual([[up.url]]);
+    // Back in the set requests go to, and given the subscription for when it comes up.
+    expect([...rpc.relaySet.relays]).toEqual(expect.arrayContaining([up, down]));
+    expect(down.subscribe).toHaveBeenCalledWith(sub, sub.filters);
+    expect(up.subscribe).not.toHaveBeenCalled();
+  });
+
+  it("does not wait when every relay is up", async () => {
+    const a = relay("wss://a.example/", true), b = relay("wss://b.example/", true);
+    const { signer, subscribedTo } = signerWith([a, b]);
+    expect(await connect(signer)).toMatchObject({ result: user, ms: 0 });
+    expect(subscribedTo).toEqual([[a.url, b.url]]);
+  });
+
+  it("waits for a relay that comes up in its moment, and leaves nothing out", async () => {
+    const a = relay("wss://a.example/", true), b = relay("wss://b.example/", false);
+    setTimeout(() => (b.connected = true), 600);
+    const { signer, subscribedTo } = signerWith([a, b]);
+    const outcome = await connect(signer);
+    expect(outcome).toMatchObject({ result: user });
+    expect(outcome.ms).toBeLessThan(800);
+    expect(subscribedTo).toEqual([[a.url, b.url]]);
+    expect(b.subscribe).not.toHaveBeenCalled();
+  });
+
+  it("leaves the set alone when no relay is up, so `connect` never goes to relays NDK picks", async () => {
+    const a = relay("wss://a.example/", false), b = relay("wss://b.example/", false);
+    const { signer, rpc, subscribedTo } = signerWith([a, b]);
+    const outcome = await connect(signer);
+    expect(outcome).toMatchObject({ error: expect.objectContaining({ message: expect.stringMatching(/didn't respond/) }) });
+    expect(subscribedTo).toEqual([[a.url, b.url]]);
+    expect([...rpc.relaySet.relays]).toEqual([a, b]);
+    expect(NIP46_RELAY_WAIT_MS).toBeLessThan(15_000);
+  });
+
+  it("does the same for the relays the signer moves the connection to", async () => {
+    const a = relay("wss://a.example/", true);
+    const c = relay("wss://c.example/", true), d = relay("wss://d.example/", false);
+    const { signer, subscribedTo } = signerWith([a], [c, d]);
+    expect(await connect(signer)).toMatchObject({ result: user });
+    expect(subscribedTo).toEqual([[a.url], [c.url]]);
+    expect(d.subscribe).toHaveBeenCalled();
   });
 });

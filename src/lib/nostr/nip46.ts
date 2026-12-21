@@ -1,5 +1,6 @@
-import type { NDKNip46Signer, NDKRpcResponse, NDKUser } from "@nostr-dev-kit/ndk";
+import type { NDKFilter, NDKNip46Signer, NDKRelaySet, NDKRpcResponse, NDKSubscription, NDKUser } from "@nostr-dev-kit/ndk";
 import { debug } from "../debug";
+import { settledRelays } from "./settle";
 
 // Scratch slot for the NIP-46 *client* key of an in-flight bunker login. This is
 // not the user's nsec — it only identifies Vega to the bunker. Retrying a failed
@@ -13,6 +14,15 @@ const HEX_PRIVATE_KEY = /^[0-9a-f]{64}$/i;
 
 // rpc objects already carrying the secret-echo hook, so re-hooking is a no-op.
 const patchedRpcs = new WeakSet<object>();
+
+// rpc objects whose subscribe already leaves out relays that are down. See listenPastRelaysThatAreDown.
+const rpcsListeningPastDownRelays = new WeakSet<object>();
+
+/**
+ * How long the relays in a bunker:// link get to come up before the signer is asked without the
+ * ones that have not, once one of them is up. The rest of the 15 seconds is the signer's.
+ */
+export const NIP46_RELAY_WAIT_MS = 5000;
 
 /**
  * A bunker that is offline, unreachable, or simply never answers leaves
@@ -39,7 +49,61 @@ function isTimeout(err: unknown): boolean {
   return !!(err as Error & { [TIMED_OUT]?: boolean })?.[TIMED_OUT];
 }
 
+/**
+ * Listen for the signer's answers without waiting for a relay in the link that is down (#312).
+ *
+ * NDK's `rpc.subscribe` resolves on the subscription's EOSE, and its subscription ends early only
+ * once two relays have answered. With two relays in a bunker:// link and one of them down, the one
+ * that is up answers alone and the EOSE never comes, so `connect` is never sent. A second attempt
+ * does not help: NDK marks itself as listening only after that EOSE, so it subscribes again and
+ * waits again. The same happens when the signer moves the connection (`switch_relays`), on the
+ * relays it names then.
+ *
+ * So the relays get the moment the start gives them (`settledRelays`), and the ones still down are
+ * left out while the subscription starts. Then they are put back into the set requests go to and
+ * given the subscription, which goes out once such a relay is up. NDK does not try a relay of this
+ * pool again after its first connection failed, but the next request does, since it goes to every
+ * relay in the set: a relay that was down at login and up later is then listened on and written to
+ * like the others.
+ *
+ * With no relay up the set stays as it is and the time limit decides. An empty set would let NDK
+ * pick relays of its own, and the `connect` request, with the link's secret in it, would go to
+ * relays the link never named.
+ */
+function listenPastRelaysThatAreDown(signer: NDKNip46Signer): void {
+  const rpc = signer.rpc;
+  if (!rpc || typeof rpc.subscribe !== "function" || rpcsListeningPastDownRelays.has(rpc)) return;
+  rpcsListeningPastDownRelays.add(rpc);
+
+  const subscribe = rpc.subscribe.bind(rpc);
+  rpc.subscribe = async (filter: NDKFilter) => {
+    // Private in NDK's types. Read at each call: `switch_relays` replaces it.
+    const { relaySet } = rpc as unknown as { relaySet?: NDKRelaySet };
+    if (!relaySet) return subscribe(filter);
+    const listed = () => Array.from(relaySet.relays);
+    const up = await settledRelays(listed, () => true, NIP46_RELAY_WAIT_MS, 1200);
+    const down = listed().filter((relay) => !relay.connected);
+    if (up.length === 0 || down.length === 0) return subscribe(filter);
+
+    debug.warn(`[NIP-46] listening without ${down.map((relay) => relay.url).join(", ")} until it is up`);
+    for (const relay of down) relaySet.relays.delete(relay);
+    let sub: NDKSubscription;
+    try {
+      sub = await subscribe(filter);
+    } finally {
+      for (const relay of down) relaySet.relays.add(relay);
+    }
+    for (const relay of down) {
+      if (sub.relayFilters?.has(relay.url)) continue;
+      sub.relayFilters?.set(relay.url, sub.filters);
+      relay.subscribe(sub, sub.filters);
+    }
+    return sub;
+  };
+}
+
 function connectOnce(signer: NDKNip46Signer, timeoutMs: number, onApproval?: () => void): Promise<NDKUser> {
+  listenPastRelaysThatAreDown(signer);
   let timer: ReturnType<typeof setTimeout>;
   let asked = false;
   let onAuthUrl: () => void = () => {};
@@ -91,8 +155,9 @@ interface ConnectOptions {
  *
  * `blockUntilReady()` ends in a fresh `sendRequest(..., "connect", ...)` on
  * every call, so a second attempt genuinely re-sends rather than waiting on the
- * first. `startListening()` is guarded internally, so the subscription is not
- * duplicated.
+ * first. `startListening()` is guarded, but only once its subscription has had
+ * its EOSE: an attempt that timed out before then subscribes again (#312, and
+ * see `listenPastRelaysThatAreDown`).
  *
  * Only a timeout is retried. An explicit rejection — an expired link, a refused
  * permission — will fail exactly the same way the second time, and retrying it
