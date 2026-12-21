@@ -547,6 +547,18 @@ describe("a bunker link with a relay that is down (#312)", () => {
     expect(connects()).toBe(1);
   });
 
+  it("opens no subscription for an attempt that ran out while its relays were waited for", async () => {
+    const a = relay("wss://a.example/", false), b = relay("wss://b.example/", false);
+    const { signer, subscribedTo, bringUp, connects } = signerWith([a, b]);
+    // One relay comes during the wait, after the attempt's own limit.
+    setTimeout(() => bringUp(a), 3000);
+    const outcome = connectWithTimeout(signer, { attempts: 1, timeoutMs: 2000 }).catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(NIP46_RELAY_WAIT_MS + 20_000);
+    expect(await outcome).toMatchObject({ message: expect.stringMatching(/didn't respond/) });
+    expect(subscribedTo).toEqual([]);
+    expect(connects()).toBe(0);
+  });
+
   it("does not wait for a link that names no relay", async () => {
     const { signer, subscribedTo } = signerWith([]);
     expect(await connect(signer)).toMatchObject({ result: user, ms: 0 });

@@ -75,8 +75,9 @@ function isTimeout(err: unknown): boolean {
  * pick relays of its own, and the `connect` request would go to relays the link never named:
  * encrypted to the signer, but telling them which client is talking to which signer.
  *
- * A subscription that is ready only after its attempt is over (the attempt timed out with no relay
- * up, then the relays came) is not handed back: NDK would then send `connect` again, with a
+ * An attempt that runs out while its relays are waited for subscribes to nothing. A subscription
+ * that is ready only after its attempt is over (the attempt timed out with no relay up, then the
+ * relays came) is not handed back: NDK would then send `connect` again, with a
  * one-time secret that the next attempt may already have used, and take that subscription for its
  * own. It is left open, not stopped: NDK can stop waiting with a relay still to send its EOSE, and
  * a stop then leaves that relay's part behind (the orphan subscriptions rule), in the signer's own
@@ -101,6 +102,8 @@ function listenPastRelaysThatAreDown(signer: NDKNip46Signer): void {
     } else {
       const listed = () => Array.from(relaySet.relays);
       const up = await settledRelays(listed, () => true, NIP46_RELAY_WAIT_MS, 1200);
+      // An attempt that ran out while its relays were waited for opens nothing.
+      if (currentAttempt.get(rpc) !== attempt) return new Promise<NDKSubscription>(() => {});
       down = listed().filter((relay) => !relay.connected);
       if (up.length === 0 || down.length === 0 || internals.relaySet !== relaySet) {
         down = [];
