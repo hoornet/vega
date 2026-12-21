@@ -133,7 +133,25 @@ function listenPastRelaysThatAreDown(signer: NDKNip46Signer): void {
   };
 }
 
+/**
+ * A bunker:// link has to name a relay (NIP-46): it is where the signer listens. NDK takes a link
+ * without one. It then adds the account's own relays to the signer's pool as temporary relays and
+ * never connects them, so the subscription never had its EOSE, `connect` was never sent, and the
+ * login ran out of time twice and said to check the connection. Such a link, or a session saved
+ * from one, is refused at once. A NIP-05 address in place of a link is not: its signer and relays
+ * come from the lookup, so neither is known before it. Nor is a signer with no list at all
+ * (`relayUrls` undefined): NDK gives that one no pool of its own, and it talks through the main
+ * pool, which may well work.
+ */
+export const NIP46_NO_RELAY_MESSAGE =
+  "This bunker link names no relay, so Vega can't reach your signer. Copy the whole link from your signer again.";
+
+export function namesNoRelay(signer: Pick<NDKNip46Signer, "bunkerPubkey" | "relayUrls">): boolean {
+  return Boolean(signer.bunkerPubkey) && Array.isArray(signer.relayUrls) && signer.relayUrls.length === 0;
+}
+
 function connectOnce(signer: NDKNip46Signer, timeoutMs: number, onApproval?: () => void): Promise<NDKUser> {
+  if (namesNoRelay(signer)) return Promise.reject(new Error(NIP46_NO_RELAY_MESSAGE));
   listenPastRelaysThatAreDown(signer);
   const rpc = signer.rpc;
   const attempt = {};
@@ -316,6 +334,7 @@ export function explainBunkerConnectError(err: unknown): string {
   if (/unknown client/i.test(raw)) {
     return "This bunker link is no longer valid. These links are usually single-use and expire after a few minutes, and they stop working if the signer restarts. Generate a fresh bunker:// link in your signer and paste it again.";
   }
+  if (raw === NIP46_NO_RELAY_MESSAGE) return raw;
   if (/didn't respond|did not respond|timed out|timeout|asked for approval/i.test(raw)) {
     return raw;
   }
