@@ -66,6 +66,22 @@ describe("relaysToAsk", () => {
   });
 });
 
+describe("a wait that a reset crosses", () => {
+  // `resetNDK` disconnects the old pool's relays and makes a new instance: the built-in relay's
+  // catch-up, which waits up to fifteen seconds, was skipped for the session when that happened.
+  it("ends on the relays of the instance that is current, when given a getter", async () => {
+    let reset = false;
+    const old = { pool: { relays: new Map([[A, { url: A, get connected() { return !reset; } }], [B, { url: B, connected: false }]]) } } as unknown as NDK;
+    let instance = old;
+    setTimeout(() => { reset = true; instance = pool({ [A]: 100, [B]: 100 }); }, 2000);
+    const started = Date.now();
+    let result: { asked: string[]; took: number } | null = null;
+    void relaysToAsk(() => instance, 15_000, 15_000).then((up) => { result = { asked: up.map((r) => r.url), took: Date.now() - started }; });
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(result).toEqual({ asked: [A, B], took: 2100 });
+  });
+});
+
 describe("a relay that is down does not hold up", () => {
   /** NDK as it is with a dead relay in the list: `connect()` never resolves. */
   const withDeadRelay = () => {

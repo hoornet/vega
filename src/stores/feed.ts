@@ -194,8 +194,12 @@ export const useFeedStore = create<FeedState>((set, get) => ({
           // The catch-up waits for the whole list. It marks everything up to
           // now as synced, whoever it asked: what only a slower relay holds
           // would never be fetched again. With nobody there to ask it does not
-          // run, and the next start fetches what this one could not.
-          relaysToAsk(getNDK(), 15_000, 15_000).then((up) => {
+          // run, and the next start fetches what this one could not. `getNDK`
+          // itself: a reset during the wait replaces the instance, and the old
+          // one's relays are down by the end of it. That the new pool gets the
+          // built-in relay back only later does not matter: the catch-up writes
+          // to it directly, not through the pool.
+          relaysToAsk(getNDK, 15_000, 15_000).then((up) => {
             const isBuiltIn = builtInRelayTest();
             if (up.every((relay) => isBuiltIn(relay.url))) return;
             const { pubkey, follows } = useUserStore.getState();
