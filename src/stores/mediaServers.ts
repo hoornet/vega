@@ -50,7 +50,7 @@ const serversOf = (pubkey: string): MediaServer[] => serversInTags(withServerCha
 interface MediaServersState {
   /** The current account's servers, the preferred one first. */
   servers: MediaServer[];
-  /** Whether a file may go to the built-in services when none of the account's own servers took it. */
+  /** Whether a file may go to the built-in service when none of the account's own servers took it. */
   builtInToo: boolean;
   /** How the last read of the list ended; "unreachable" when it is not known and nothing was read before. */
   listOutcome: LoadOutcome;
@@ -297,6 +297,6 @@ export async function serversForUpload(pubkey: string | null): Promise<MediaServ
 export const stillListed = (pubkey: string, server: MediaServer): boolean =>
   serversOf(pubkey).some((s) => s.url === server.url);
 
-/** Whether the built-in services may have a file: allowed in Settings, or the account has no server. `hadOwn`: it had one when the upload began, so a server removed meanwhile is no permission. */
+/** Whether the built-in service may have a file: allowed in Settings, or the account has no server. `hadOwn`: it had one when the upload began, so a server removed meanwhile is no permission. */
 export const builtInMayTake = (pubkey: string | null, hadOwn: boolean): boolean =>
   pubkey === null || builtInAllowed(pubkey) || (!hadOwn && serversOf(pubkey).length === 0);

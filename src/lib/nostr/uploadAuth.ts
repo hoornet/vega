@@ -3,7 +3,7 @@ import { getNDK } from "./core";
 import { signerFor, signAs } from "./signer";
 
 // The signed headers that let a media server take one file: Blossom's
-// (BUD-11) and, for the built-in services, NIP-98. Each names the account the
+// (BUD-11) and, for the built-in service, NIP-98. Each names the account the
 // file is uploaded for and is signed with that account's key or not at all,
 // and a signer that answers with no signature gives no header (`signAs`), as
 // for the lists: the upload then stops, as for a refusal.

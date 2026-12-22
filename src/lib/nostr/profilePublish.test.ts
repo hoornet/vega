@@ -8,7 +8,9 @@ import NDK, { NDKPrivateKeySigner, type NDKEvent, type NDKSigner } from "@nostr-
 
 const holder = vi.hoisted(() => ({ ndk: null as unknown, publishToNetwork: vi.fn(), fetchFromRelay: vi.fn() }));
 const BUILT_IN = "ws://127.0.0.1:4869/";
-vi.mock("./core", () => ({
+vi.mock("./core", async (original) => ({
+  // The real one: it picks from the pool each test sets up.
+  relaysToAsk: (await original<typeof import("./core")>()).relaysToAsk,
   getNDK: () => holder.ndk,
   publishToNetwork: (event: unknown) => holder.publishToNetwork(event),
   refuseAssistantInvocation: () => {},

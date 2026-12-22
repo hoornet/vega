@@ -4,11 +4,9 @@ import { useMediaServersStore } from "../../stores/mediaServers";
 import { useToastStore } from "../../stores/toast";
 import { forThisAccount } from "../../lib/toastActions";
 import { readServerAddress, type MediaServer } from "../../lib/mediaServers";
-import { BUILT_IN_HOSTS } from "../../lib/upload";
+import { BUILT_IN_HOST } from "../../lib/upload";
 import { Button } from "./Button";
 import { Switch } from "./Switch";
-
-const builtInNames = `${BUILT_IN_HOSTS.slice(0, -1).join(", ")} or ${BUILT_IN_HOSTS[BUILT_IN_HOSTS.length - 1]}`;
 
 function ServerRow({ server, first, removeId, onFirst, onRemove }: {
   server: MediaServer;
@@ -94,10 +92,9 @@ export function MediaServersSection() {
   // The first one Vega can use: an http:// server from another app may stand before it.
   const first = servers.find((s) => !s.skipped)?.url;
 
-  const toBuiltIn = `go to ${BUILT_IN_HOSTS[0]}, or to another free service if it does not take one`;
-  let where = `Files you attach ${toBuiltIn}. If you have a Blossom server, add it and they go there instead.`;
+  let where = `Files you attach go to ${BUILT_IN_HOST}. If you have a Blossom server, add it and they go there instead.`;
   if (first) where = `Files you attach go to ${servers.length > 1 ? "the first server here. If it does not take one, Vega tries the next" : "your server"}.`;
-  else if (own) where = `Vega cannot upload to ${servers.length > 1 ? "any server" : "the server"} on your list, so files you attach ${builtInToo ? toBuiltIn : "are not uploaded"}. Add a server with an https address.`;
+  else if (own) where = `Vega cannot upload to ${servers.length > 1 ? "any server" : "the server"} on your list, so files you attach ${builtInToo ? `go to ${BUILT_IN_HOST}` : "are not uploaded"}. Add a server with an https address.`;
 
   return (
     <section>
@@ -163,8 +160,8 @@ export function MediaServersSection() {
             <Switch
               checked={builtInToo}
               onChange={setBuiltInToo}
-              label="Use the built-in services if my servers fail"
-              hint={`A file none of your servers takes then goes to ${builtInNames}. When this is off, the upload stops and Vega says why. This setting is for this computer.`}
+              label="Use the built-in service if my servers fail"
+              hint={`A file none of your servers takes then goes to ${BUILT_IN_HOST}. When this is off, the upload stops and Vega says why. This setting is for this computer.`}
               className="mt-3"
             />
           )}
