@@ -3,9 +3,10 @@ import { fetchReplaceableList, publishReplaceableList, type ListResult } from ".
 import { type LoadOutcome } from "../lib/listLoad";
 import { useToastStore } from "./toast";
 import { forThisAccount } from "../lib/toastActions";
+import { askAboutList, askedAlready, checkFirst, listReturned, useListQuestionStore, whatItHolds, type ListQuestion } from "./listQuestion";
 import { currentAccount, stillAccount } from "../lib/currentAccount";
-import { type ListSnapshot } from "../lib/lists";
-import { parseStoredContactList } from "../lib/contacts";
+import { confirmedByOwner, emptyList, isUnconfirmed, standingOf, startedEmpty, savedAsReadOnly, surelyNone, type ListSnapshot } from "../lib/lists";
+import { parseStoredBase } from "../lib/contacts";
 import {
   hasServerChanges, noServerChanges, parseServerChanges, recordServerChange, serversInTags, withServerChanges,
   type MediaServer, type ServerChange, type ServerChanges,
@@ -38,7 +39,7 @@ function erase(key: string): void {
   unsaved.delete(key);
   try { localStorage.removeItem(key); } catch { /* nothing to remove */ }
 }
-const loadBase = (pubkey: string): ListSnapshot | null => parseStoredContactList(read(baseKey(pubkey)));
+const loadBase = (pubkey: string): ListSnapshot | null => parseStoredBase(read(baseKey(pubkey)));
 const saveBase = (pubkey: string, base: ListSnapshot) => write(baseKey(pubkey), JSON.stringify(base));
 const loadChanges = (pubkey: string): ServerChanges => parseServerChanges(read(changesKey(pubkey)));
 const saveChanges = (pubkey: string, changes: ServerChanges) => write(changesKey(pubkey), JSON.stringify(changes));
@@ -54,6 +55,12 @@ interface MediaServersState {
   builtInToo: boolean;
   /** How the last read of the list ended; "unreachable" when it is not known and nothing was read before. */
   listOutcome: LoadOutcome;
+  /**
+   * Whether the list shown is a saved one still to be reviewed. "ask" when the
+   * review can be opened, "unread" while no relay has answered. No file is
+   * uploaded in either.
+   */
+  unconfirmed: "no" | "unread" | "ask";
   /** The account all of the above is about. */
   listFor: string | null;
   /** Another account is signed in, or none: show what is known of it and read its list. */
@@ -62,11 +69,14 @@ interface MediaServersState {
   loadServers: (pubkey: string) => Promise<void>;
   changeServers: (change: ServerChange) => void;
   setBuiltInToo: (allowed: boolean) => void;
+  /** Ask the relays again, and open the review of the saved list if it is still needed. */
+  checkList: () => Promise<void>;
   /** The account was removed from this computer. */
   forgetAccount: (pubkey: string) => void;
 }
 
 const FAILED = "publish:mediaServers";
+const NO_ANSWER = "Nothing was uploaded: none of your relays answered, so Vega could not check whether you have a media server of your own. Try again once a relay is connected.";
 const NOT_READ = "Your media servers are changed on this computer, but the list on your relays could not be read, so your other apps do not know yet. Vega will try again when it next starts.";
 
 // How many changes each account has made in this session. A publish clears
@@ -74,6 +84,10 @@ const NOT_READ = "Your media servers are changed on this computer, but the list 
 const revisions = new Map<string, number>();
 /** Accounts with no list known here for which some relay answered that it has none, and another never answered. */
 const partlyAnswered = new Set<string>();
+/** Accounts for which every relay asked answered, in this session, that there is no list. */
+const saidNone = new Set<string>();
+/** What the relays said last about an account's list. */
+const answers = new Map<string, ListResult>();
 /** Each account's latest read of this session, under way or done, and when it began. */
 const reads = new Map<string, { at: number; done: Promise<void> }>();
 /** How long a read is good for when a file is attached. Another app can change the list while Vega runs, and nothing tells Vega. */
@@ -88,7 +102,37 @@ const ASK_AGAIN_MS = [10_000, 60_000];
 let setState: (patch: Partial<MediaServersState>) => void = () => {};
 
 function show(pubkey: string): void {
-  if (stillAccount(pubkey)) setState({ servers: serversOf(pubkey), builtInToo: builtInAllowed(pubkey), listFor: pubkey });
+  if (stillAccount(pubkey)) setState({ servers: serversOf(pubkey), builtInToo: builtInAllowed(pubkey), listFor: pubkey, unconfirmed: unconfirmed(pubkey) });
+}
+
+function unconfirmed(pubkey: string): "no" | "unread" | "ask" {
+  const base = loadBase(pubkey);
+  if (!isUnconfirmed(base)) return "no";
+  return standingOf(answers.get(pubkey) ?? { status: "unknown" }, base) === "ask" ? "ask" : "unread";
+}
+
+/** The review of this account's saved list; null when there is none to open. */
+function questionFor(pubkey: string): ListQuestion | null {
+  const base = loadBase(pubkey);
+  const read = answers.get(pubkey);
+  if (!base || !read || unconfirmed(pubkey) !== "ask") return null;
+  const lines = serversInTags(base.tags).map((server) => ({ text: server.host }));
+  const settle = (list: ListSnapshot, done: string) => {
+    saveBase(pubkey, list);
+    show(pubkey);
+    if (hasServerChanges(loadChanges(pubkey))) { publishInTurn(pubkey, "retry"); return; }
+    const toasts = useToastStore.getState();
+    toasts.removeByKey(FAILED);
+    toasts.addToast(done, "success");
+  };
+  return {
+    list: "mediaServers", account: pubkey, lines, mayStartEmpty: surelyNone(read), silent: read.status === "none" ? read.down : undefined,
+    holds: whatItHolds(base, ["server"], [[lines.length, "server", "servers"]]),
+    notNow: "files you attach are not uploaded, and changes to the list are kept on this computer.",
+    stands: () => isUnconfirmed(loadBase(pubkey)),
+    use: () => settle(confirmedByOwner(base), "Your media servers are confirmed."),
+    startEmpty: () => settle(startedEmpty(), "Your list of media servers is empty now."),
+  };
 }
 
 function sayNotPublished(pubkey: string, message: string): void {
@@ -101,8 +145,8 @@ function sayNotPublished(pubkey: string, message: string): void {
 /** The base after a read; see the mute store's `settleBase`. */
 function settleBase(pubkey: string, result: ListResult): ListSnapshot | null {
   const base = loadBase(pubkey);
-  if (result.status === "found" && (!base || result.list.createdAt >= base.createdAt)) { saveBase(pubkey, result.list); return result.list; }
-  if (result.status === "none" && !base) { const first = { tags: [], content: "", createdAt: 0 }; saveBase(pubkey, first); return first; }
+  if (result.status === "found" && (!base || result.list.createdAt >= base.createdAt)) { saveBase(pubkey, result.list); listReturned("mediaServers", pubkey); return result.list; }
+  if (result.status === "none" && !base) { const first = emptyList(); saveBase(pubkey, first); return first; }
   return base;
 }
 
@@ -123,9 +167,11 @@ async function askRelays(pubkey: string): Promise<ListResult | null> {
   }
   if (!stillAccount(pubkey)) return null;
   const base = settleBase(pubkey, result);
+  answers.set(pubkey, result);
+  if (result.status === "none") saidNone.add(pubkey);
   show(pubkey);
   if (!base && result.status === "unknown" && result.partly) partlyAnswered.add(pubkey); else partlyAnswered.delete(pubkey);
-  setState({ listOutcome: base ? "answered" : "unreachable" });
+  setState({ listOutcome: base && standingOf(result, base) !== "unread" ? "answered" : "unreachable" });
   return result;
 }
 
@@ -146,9 +192,15 @@ async function publishChanges(pubkey: string, why: "start" | "change" | "retry")
   if (!stillAccount(pubkey) || !hasServerChanges(loadChanges(pubkey))) return;
   const answer = await askRelays(pubkey);
   if (!stillAccount(pubkey)) return;
-  const base = loadBase(pubkey);
-  if (!answer || !base) {
+  const base = loadBase(pubkey) ?? (saidNone.has(pubkey) ? emptyList() : null);
+  const standing = answer ? standingOf(answer, base) : "unread";
+  if (!base || standing === "unread") {
     if (why !== "start") sayNotPublished(pubkey, NOT_READ);
+    return;
+  }
+  if (standing === "ask") {
+    const question = questionFor(pubkey);
+    if (question && !savedAsReadOnly(pubkey) && (why !== "start" || !askedAlready("mediaServers", pubkey))) askAboutList(question, checkFirst("media servers"), FAILED);
     return;
   }
 
@@ -231,11 +283,13 @@ export const useMediaServersStore = create<MediaServersState>((set) => {
     servers: [],
     builtInToo: false,
     listOutcome: "pending",
+    unconfirmed: "no",
     listFor: null,
 
     accountChanged: (pubkey) => {
-      if (!pubkey) { set({ servers: [], builtInToo: false, listOutcome: "pending", listFor: null }); return; }
-      set({ listOutcome: loadBase(pubkey) ? "answered" : "pending" });
+      if (!pubkey) { set({ servers: [], builtInToo: false, listOutcome: "pending", unconfirmed: "no", listFor: null }); return; }
+      const base = loadBase(pubkey);
+      set({ listOutcome: base && !isUnconfirmed(base) ? "answered" : "pending" });
       show(pubkey);
       void readUntilKnown(pubkey);
     },
@@ -259,9 +313,19 @@ export const useMediaServersStore = create<MediaServersState>((set) => {
       show(pubkey);
     },
 
+    checkList: async () => {
+      const pubkey = currentAccount();
+      if (!pubkey) return;
+      await readList(pubkey); // the last answer can be hours old
+      const question = stillAccount(pubkey) ? questionFor(pubkey) : null;
+      if (question) useListQuestionStore.getState().open(question);
+    },
+
     forgetAccount: (pubkey) => {
       for (const key of [baseKey(pubkey), changesKey(pubkey), builtInKey(pubkey)]) erase(key);
       partlyAnswered.delete(pubkey);
+      saidNone.delete(pubkey);
+      answers.delete(pubkey);
       reads.delete(pubkey);
       turns.delete(pubkey); // signed in again, it must not wait behind a signer that never answered
     },
@@ -277,17 +341,27 @@ export const useMediaServersStore = create<MediaServersState>((set) => {
  * rejects, and nothing is uploaded. One relay that never
  * answers does not stop an upload when another said there is no list, or
  * everyone with a silent relay in their list could not post a picture.
+ *
+ * While the list is a saved one still to be reviewed (`isUnconfirmed`), no
+ * destination is chosen at all, the built-in service included.
  */
 export async function serversForUpload(pubkey: string | null): Promise<MediaServer[]> {
   if (!pubkey) return []; // signed out: nobody's list to ask for
-  const known = () => serversOf(pubkey).length > 0 || loadBase(pubkey) !== null || partlyAnswered.has(pubkey);
+  const held = () => isUnconfirmed(loadBase(pubkey));
+  const known = () => serversOf(pubkey).length > 0 || loadBase(pubkey) !== null || saidNone.has(pubkey) || partlyAnswered.has(pubkey);
   const { loadServers } = useMediaServersStore.getState();
   const last = reads.get(pubkey);
   const recent = last !== undefined && Date.now() - last.at < READ_GOOD_FOR_MS;
   await (recent ? last.done : loadServers(pubkey));
-  if (recent && !known()) await loadServers(pubkey); // that one got no answer; perhaps a relay is up by now
+  if (recent && (!known() || held())) await loadServers(pubkey); // that one got no answer, or no list; perhaps a relay is up by now
+  if (held()) {
+    const question = stillAccount(pubkey) ? questionFor(pubkey) : null;
+    if (!question) throw new Error(NO_ANSWER);
+    askAboutList(question, "Check your media servers, then attach the file again.", FAILED);
+    throw new Error("Nothing was uploaded: Vega needs you to check your media servers first.");
+  }
   if (known() || builtInAllowed(pubkey)) return serversOf(pubkey);
-  throw new Error("Nothing was uploaded: none of your relays answered, so Vega could not check whether you have a media server of your own. Try again once a relay is connected.");
+  throw new Error(NO_ANSWER);
 }
 
 // An upload can wait minutes for a server or a signer, and the settings can

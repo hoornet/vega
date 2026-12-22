@@ -47,7 +47,7 @@ describe("a key made here", () => {
     expect(state().followsStatus).toBe("loaded");
     expect(state().follows).toEqual([]);
     // Remembered on this computer, as an empty list and not as "no cache".
-    expect(JSON.parse(localStorage.getItem(`wrystr_contact_list_${NEW}`) ?? "null")).toEqual({ tags: [], content: "", createdAt: 0 });
+    expect(JSON.parse(localStorage.getItem(`wrystr_contact_list_${NEW}`) ?? "null")).toEqual({ tags: [], content: "", createdAt: 1 });
 
     // The read that sign-in started ends with the relays unable to tell.
     await state().fetchFollows();
@@ -60,9 +60,21 @@ describe("a key made here", () => {
     state().adoptEmptyContactList(NEW);
     const outcome = await state().follow(CAROL);
     expect(outcome).toBe("done");
-    expect(publishContactList).toHaveBeenCalledWith(NEW, { tags: [], content: "", createdAt: 0 }, [["p", CAROL]]);
+    expect(publishContactList).toHaveBeenCalledWith(NEW, { tags: [], content: "", createdAt: 1 }, [["p", CAROL]]);
     expect(state().follows).toEqual([CAROL]);
     expect(useToastStore.getState().toasts.filter((t) => t.type === "error")).toEqual([]);
+  });
+
+  it("is still known to follow nobody after a restart", async () => {
+    state().adoptEmptyContactList(NEW);
+    const stored = localStorage.getItem(`wrystr_contact_list_${NEW}`)!;
+    state().logout();
+    ndk.signer = {};
+    localStorage.setItem(`wrystr_contact_list_${NEW}`, stored);
+    useUserStore.setState({ pubkey: NEW, npub: "npub-new", loggedIn: true });
+    await state().fetchFollows();
+    expect(state().followsStatus).toBe("loaded");
+    expect(await state().follow(CAROL)).toBe("done");
   });
 
   it("is only ever told about the account that is signed in", () => {

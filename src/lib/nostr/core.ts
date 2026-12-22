@@ -481,6 +481,15 @@ export function isLocalRelayUrl(url: string): boolean {
   return /^ws:\/\/(127\.0\.0\.1|localhost):/.test(normalizeRelayUrl(url));
 }
 
+/** The user's own relays, on this computer's list or on their published one, that are not among `asked`: they are down. */
+export function relaysDown(instance: NDK, asked: { url: string }[]): string[] {
+  // As the pool writes them: a host in capitals, or the slash the defaults end in, is no other relay.
+  const same = (url: string) => { try { return normalizeRelayUrl(new URL(url).href); } catch { return url; } };
+  const up = new Set(asked.map((relay) => same(relay.url)));
+  const own = [...getStoredRelayUrls(), ...ownNetworkRelays(instance, builtInRelayTest()).map((relay) => relay.url)];
+  return [...new Set(own.map(same))].filter((url) => !up.has(url));
+}
+
 /** Vega's public relay: strfry on relay.veganostr.com. */
 export const VEGA_RELAY = "wss://relay.veganostr.com";
 /**

@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { CACHE_VERSION, updateStoredCaches } from "./cacheVersion";
 import { parseStoredContactList, newerContactList } from "./contacts";
+import { parseStoredChanges } from "./lists";
 
 const ME = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -30,12 +31,15 @@ describe("updateStoredCaches", () => {
 
   it("leaves what this device changed, and every other key, as it was", () => {
     const changes = JSON.stringify({ add: ["x"], remove: [] });
-    localStorage.setItem(`wrystr_mute_changes_${ME}`, changes);
+    const removed = JSON.stringify({ p: { add: [], remove: ["y"] } });
+    localStorage.setItem(`wrystr_mute_changes_${ME}`, removed);
+    localStorage.setItem(`wrystr_bookmark_changes_${ME}`, "{not json");
     localStorage.setItem(`wrystr_media_server_changes_${ME}`, changes);
     localStorage.setItem("wrystr_relays", JSON.stringify(["wss://r.example"]));
     localStorage.setItem(`wrystr_contact_list_${OTHER}`, "{not json");
     updateStoredCaches(localStorage);
-    expect(localStorage.getItem(`wrystr_mute_changes_${ME}`)).toBe(changes);
+    expect(localStorage.getItem(`wrystr_mute_changes_${ME}`)).toBe(removed);
+    expect(localStorage.getItem(`wrystr_bookmark_changes_${ME}`)).toBe("{not json");
     expect(localStorage.getItem(`wrystr_media_server_changes_${ME}`)).toBe(changes);
     expect(localStorage.getItem("wrystr_relays")).toBe(JSON.stringify(["wss://r.example"]));
     expect(localStorage.getItem(`wrystr_contact_list_${OTHER}`)).toBe("{not json");
@@ -51,6 +55,116 @@ describe("updateStoredCaches", () => {
       { pubkey: ME, loginType: "nsec", name: "Me", profileAt: 0 },
       { pubkey: OTHER, loginType: "pubkey" },
     ]);
+  });
+
+  const feed = (name: string) => ({ feedUrl: `https://${name}.example/feed`, title: name });
+  const MARK = `wrystr_podcast_unconfirmed:${ME}`;
+  const marks = () => Object.keys(localStorage).filter((key) => key.startsWith("wrystr_podcast_unconfirmed:"));
+
+  it("lists the shows of each stored podcast list for review, from any version before, and none for an empty one", () => {
+    for (const before of [null, "1", "2"]) {
+      localStorage.clear();
+      if (before) localStorage.setItem("wrystr_cache_version", before);
+      localStorage.setItem(`wrystr_podcast_subs:${ME}`, JSON.stringify([feed("a"), feed("b"), { title: "no address" }]));
+      localStorage.setItem(`wrystr_podcast_subs:${OTHER}`, "[]");
+      localStorage.setItem("wrystr_podcast_subs", JSON.stringify([feed("a")]));
+      updateStoredCaches(localStorage);
+      expect(JSON.parse(localStorage.getItem(MARK)!)).toEqual(["https://a.example/feed", "https://b.example/feed"]);
+      expect(marks()).toEqual([MARK]);
+      expect(localStorage.getItem("wrystr_cache_version")).toBe("3");
+    }
+  });
+
+  it("finishes the podcast lists at a later start when there was no room, without repeating the rest", () => {
+    localStorage.setItem(`wrystr_contact_list_${ME}`, list(1_710_000_000));
+    localStorage.setItem(`wrystr_mute_changes_${ME}`, JSON.stringify({ p: { add: ["x"], remove: [] } }));
+    localStorage.setItem(`wrystr_podcast_subs:${ME}`, JSON.stringify([feed("a")]));
+    const setItem = Storage.prototype.setItem;
+    // As a full storage does: what is there can be written again no longer than it was, and the short version key fits.
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key !== "wrystr_cache_version" && value.length > (this.getItem(key)?.length ?? 0)) throw new DOMException("full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    });
+    try { updateStoredCaches(localStorage); } finally { full.mockRestore(); }
+    expect(localStorage.getItem("wrystr_cache_version")).toBe("2");
+    expect(JSON.parse(localStorage.getItem(`wrystr_mute_changes_${ME}`)!)).toEqual({ p: { old: ["x"] } });
+    expect(marks()).toEqual([]);
+
+    const muted = JSON.stringify({ p: { add: ["y"], remove: [], old: ["x"] } }); // "y" by hand since
+    localStorage.setItem(`wrystr_mute_changes_${ME}`, muted);
+    localStorage.setItem(`wrystr_contact_list_${ME}`, list(1_720_000_000)); // returned by a relay since
+    updateStoredCaches(localStorage);
+    expect(JSON.parse(localStorage.getItem(`wrystr_contact_list_${ME}`)!).createdAt).toBe(1_720_000_000);
+    expect(localStorage.getItem(`wrystr_mute_changes_${ME}`)).toBe(muted);
+    expect(marks()).toEqual([MARK]);
+    expect(localStorage.getItem("wrystr_cache_version")).toBe("3");
+  });
+
+  it("sets apart what is on record as muted or bookmarked and not published yet, for every account", () => {
+    localStorage.setItem("wrystr_cache_version", "1");
+    localStorage.setItem(`wrystr_mute_changes_${ME}`, JSON.stringify({ p: { add: ["x", "y"], remove: ["z"] } }));
+    localStorage.setItem(`wrystr_bookmark_changes_${OTHER}`, JSON.stringify({ e: { add: ["n"], remove: [] }, a: { add: [], remove: ["m"] } }));
+    updateStoredCaches(localStorage);
+    expect(parseStoredChanges(localStorage.getItem(`wrystr_mute_changes_${ME}`))).toEqual({ p: { add: [], remove: ["z"], old: ["x", "y"] } });
+    expect(parseStoredChanges(localStorage.getItem(`wrystr_bookmark_changes_${OTHER}`))).toEqual({ e: { add: [], remove: [], old: ["n"] }, a: { add: [], remove: ["m"] } });
+  });
+
+  it("does not date the lists again when only the records could not be written", () => {
+    const CHANGES = `wrystr_mute_changes_${ME}`;
+    localStorage.setItem(`wrystr_contact_list_${ME}`, list(1_710_000_000));
+    localStorage.setItem(CHANGES, JSON.stringify({ p: { add: ["x"], remove: [] } }));
+    const setItem = Storage.prototype.setItem;
+    const refused = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key === CHANGES) throw new DOMException("full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    });
+    try { updateStoredCaches(localStorage); } finally { refused.mockRestore(); }
+    expect(localStorage.getItem("wrystr_cache_version")).toBe("1");
+    localStorage.setItem(`wrystr_contact_list_${ME}`, list(1_720_000_000)); // returned by a relay since
+    updateStoredCaches(localStorage);
+    expect(JSON.parse(localStorage.getItem(`wrystr_contact_list_${ME}`)!).createdAt).toBe(1_720_000_000);
+    expect(JSON.parse(localStorage.getItem(CHANGES)!)).toEqual({ p: { old: ["x"] } });
+  });
+
+  it("takes every step although there is no room for the number, and again at the next start", () => {
+    localStorage.setItem(`wrystr_contact_list_${ME}`, list(1_710_000_000));
+    localStorage.setItem(`wrystr_mute_changes_${ME}`, JSON.stringify({ p: { add: ["x"], remove: [] } }));
+    localStorage.setItem(`wrystr_podcast_subs:${ME}`, JSON.stringify([feed("a")]));
+    const setItem = Storage.prototype.setItem;
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+      if (this.getItem(key) === null) throw new DOMException("full", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    });
+    try { updateStoredCaches(localStorage); } finally { full.mockRestore(); }
+    expect(localStorage.getItem("wrystr_cache_version")).toBeNull();
+    expect(JSON.parse(localStorage.getItem(`wrystr_contact_list_${ME}`)!).createdAt).toBe(0);
+    expect(JSON.parse(localStorage.getItem(`wrystr_mute_changes_${ME}`)!)).toEqual({ p: { old: ["x"] } });
+    updateStoredCaches(localStorage);
+    expect(marks()).toEqual([MARK]);
+    expect(JSON.parse(localStorage.getItem(`wrystr_mute_changes_${ME}`)!)).toEqual({ p: { old: ["x"] } });
+    expect(localStorage.getItem("wrystr_cache_version")).toBe("3");
+  });
+
+  it("loses none of them when it runs again after a start that ended halfway", () => {
+    localStorage.setItem("wrystr_cache_version", "1");
+    localStorage.setItem(`wrystr_mute_changes_${ME}`, JSON.stringify({ p: { add: ["y"], remove: [], old: ["x"] } }));
+    updateStoredCaches(localStorage);
+    expect(JSON.parse(localStorage.getItem(`wrystr_mute_changes_${ME}`)!)).toEqual({ p: { old: ["x", "y"] } });
+  });
+
+  it("keeps a review already under way", () => {
+    localStorage.setItem("wrystr_cache_version", "1");
+    localStorage.setItem(`wrystr_podcast_subs:${ME}`, JSON.stringify([feed("a"), feed("b")]));
+    localStorage.setItem(MARK, "[]");
+    updateStoredCaches(localStorage);
+    expect(localStorage.getItem(MARK)).toBe("[]");
+  });
+
+  it("does not date a list zero again that was read under version 1", () => {
+    localStorage.setItem("wrystr_cache_version", "1");
+    localStorage.setItem(`wrystr_contact_list_${ME}`, list(1_710_000_000));
+    updateStoredCaches(localStorage);
+    expect(parseStoredContactList(localStorage.getItem(`wrystr_contact_list_${ME}`))?.createdAt).toBe(1_710_000_000);
   });
 
   it("does it once", () => {

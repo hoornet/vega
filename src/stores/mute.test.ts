@@ -27,8 +27,13 @@ beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
   vi.mocked(publishReplaceableList).mockReset().mockImplementation(async () => now());
-  relaysHoldNone();
   await vi.advanceTimersByTimeAsync(2000); // nothing left over from the test before
+  // Nor what the relays said in it: a list that was read ends "they have none".
+  setCurrentAccount("me");
+  relaysHold([]);
+  await useMuteStore.getState().fetchMuteList("me");
+  localStorage.clear();
+  relaysHoldNone();
   vi.mocked(publishReplaceableList).mockClear();
   vi.mocked(fetchReplaceableList).mockClear();
   useMuteStore.setState({ mutedPubkeys: [], listFor: "me" });
@@ -64,14 +69,6 @@ describe("reading the mute list", () => {
     relaysHold([], "", 50);
     await useMuteStore.getState().fetchMuteList("me");
     expect(muted()).toEqual(["a"]);
-  });
-
-  it("takes the mutes an older build kept on this computer as this account's, once", async () => {
-    localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
-    relaysHold([["p", "a"]]);
-    await useMuteStore.getState().fetchMuteList("me");
-    expect(muted()).toEqual(["a", "old"]);
-    expect(lastPublished()).toEqual([10000, "me", [["p", "a"], ["p", "old"]], ""]);
   });
 
   it("gives the old computer-wide list to the first account only, then lets go of it", async () => {
@@ -128,8 +125,6 @@ describe("reading the mute list", () => {
     localStorage.setItem("wrystr_accounts", JSON.stringify([{ pubkey: "me", loginType: "nsec" }]));
     await useMuteStore.getState().fetchMuteList("me");
     expect(muted()).toEqual(["old"]);
-    await published();
-    expect(lastPublished()).toEqual([10000, "me", [["p", "old"]], ""]);
     expect(localStorage.getItem("wrystr_mutes")).toBeNull();
     expect(localStorage.getItem("wrystr_mutes_not_taken_by")).toBeNull();
   });
@@ -143,11 +138,11 @@ describe("reading the mute list", () => {
     expect(localStorage.getItem("wrystr_mutes")).toBeNull();
   });
 
-  it("keeps the old list for the next start when the changes cannot be saved", async () => {
+  it("keeps the old list for the next start when it cannot be handed over", async () => {
     localStorage.setItem("wrystr_mutes", JSON.stringify(["old"]));
     const setItem = Storage.prototype.setItem;
     const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
-      if (key.startsWith("wrystr_mute_changes_")) throw new DOMException("full", "QuotaExceededError");
+      if (key.startsWith("wrystr_mute_changes_") && value.includes("old")) throw new DOMException("full", "QuotaExceededError");
       return setItem.call(this, key, value);
     });
     try {

@@ -1,5 +1,5 @@
 import { NDKEvent, NDKFilter, NDKKind } from "@nostr-dev-kit/ndk";
-import { getNDK, fetchFromRelay, isLocalRelayUrl, publishToNetwork, relaysToAsk } from "./core";
+import { getNDK, fetchFromRelay, builtInRelayTest, publishToNetwork, relaysToAsk, relaysDown } from "./core";
 import { signerFor, signAs } from "./signer";
 import { newerContactList, summarizeContactAnswers, type ContactListResult, type ContactListSnapshot, type RelayContactAnswer } from "../contacts";
 
@@ -30,6 +30,7 @@ export async function fetchReplaceableList(
 
   const filter: NDKFilter = { kinds: [kind as NDKKind], authors: [pubkey] };
   let newest: ContactListSnapshot | null = null;
+  const isBuiltIn = builtInRelayTest();
 
   const answers = await Promise.all(
     relays.map(async (relay): Promise<RelayContactAnswer> => {
@@ -44,11 +45,13 @@ export async function fetchReplaceableList(
           opts.onFound?.(list);
         }
       }
-      return { lists, answered, local: isLocalRelayUrl(relay.url) };
+      return { lists, answered, local: isBuiltIn(relay.url) };
     }),
   );
 
-  return summarizeContactAnswers(answers);
+  const result = summarizeContactAnswers(answers);
+  const down = result.status === "none" ? relaysDown(instance, relays) : [];
+  return down.length > 0 ? { status: "none", down } : result;
 }
 
 /**

@@ -8,6 +8,7 @@ vi.mock("../../stores/user", () => ({ useUserStore: (pick: (s: unknown) => unkno
 import { MediaServersSection } from "./MediaServersSection";
 import { useMediaServersStore } from "../../stores/mediaServers";
 import { useToastStore } from "../../stores/toast";
+import { useListQuestionStore } from "../../stores/listQuestion";
 import { fetchReplaceableList } from "../../lib/nostr";
 import { setCurrentAccount } from "../../lib/currentAccount";
 
@@ -163,5 +164,37 @@ describe("Media uploads in Settings", () => {
     account.pubkey = null;
     await open();
     expect(screen.queryByText("Media uploads")).toBeNull();
+  });
+
+  it("pauses uploads and opens the saved list for review", async () => {
+    localStorage.setItem("wrystr_media_servers_me", JSON.stringify({ tags: [["server", A]], content: "", createdAt: 0 }));
+    await open();
+    expect(rows()).toEqual(["a.exampleRemove"]);
+    expect(screen.getByText(/Files you attach are not uploaded until you have checked it\.$/)).toBeTruthy();
+    vi.mocked(fetchReplaceableList).mockClear();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the list" })); });
+    expect(fetchReplaceableList).toHaveBeenCalledTimes(1);
+    expect(useListQuestionStore.getState().question?.list).toBe("mediaServers");
+    act(() => useListQuestionStore.getState().answer("use"));
+    expect(screen.getByText(/Files you attach go to your server\./)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Check the list" })).toBeNull();
+  });
+
+  it("opens no review once a relay has returned the list", async () => {
+    localStorage.setItem("wrystr_media_servers_me", JSON.stringify({ tags: [["server", A]], content: "", createdAt: 0 }));
+    await open();
+    relaysHold(B);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the list" })); });
+    expect(useListQuestionStore.getState().question).toBeNull();
+    expect(rows()).toEqual(["b.exampleRemove"]);
+    expect(screen.getByText(/The list is public on Nostr/)).toBeTruthy();
+  });
+
+  it("offers to ask the relays again while none of them has answered", async () => {
+    vi.mocked(fetchReplaceableList).mockResolvedValue({ status: "unknown" });
+    localStorage.setItem("wrystr_media_servers_me", JSON.stringify({ tags: [["server", A]], content: "", createdAt: 0 }));
+    await open();
+    expect(screen.queryByRole("button", { name: "Check the list" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Ask again" })).toBeTruthy();
   });
 });

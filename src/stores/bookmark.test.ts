@@ -22,10 +22,14 @@ const lastPublished = () => { const [kind, pubkey, base, tags] = vi.mocked(publi
 
 beforeEach(async () => {
   vi.useFakeTimers();
-  localStorage.clear();
   vi.mocked(publishReplaceableList).mockReset().mockImplementation(async () => now());
-  relaysHoldNone();
   await vi.advanceTimersByTimeAsync(2000);
+  // What the relays said in the test before: a list that was read ends "they have none".
+  setCurrentAccount("me");
+  relaysHold([]);
+  await state().fetchBookmarks("me");
+  localStorage.clear();
+  relaysHoldNone();
   vi.mocked(publishReplaceableList).mockClear();
   vi.mocked(fetchReplaceableList).mockClear();
   useBookmarkStore.setState({ bookmarkedIds: [], bookmarkedArticleAddrs: [], listOutcome: "pending", listFor: null });
@@ -72,21 +76,12 @@ describe("fetchBookmarks: how the load ended", () => {
     expect(state().listOutcome).toBe("error");
   });
 
-  it("takes the bookmarks an older build kept on this computer as this account's, once", async () => {
-    localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
-    localStorage.setItem("wrystr_bookmarks_articles", JSON.stringify(["30023:pk:old"]));
-    relaysHold([["e", "n1"]]);
-    await state().fetchBookmarks("me");
-    expect(state().bookmarkedIds).toEqual(["n1", "old-note"]);
-    expect(state().bookmarkedArticleAddrs).toEqual(["30023:pk:old"]);
-    expect(lastPublished()).toEqual([10003, "me", [["e", "n1"], ["e", "old-note"], ["a", "30023:pk:old"]], ""]);
-  });
-
   it("gives the old computer-wide bookmarks to the first account only, then lets go of them", async () => {
     localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
     localStorage.setItem("wrystr_bookmarks_articles", JSON.stringify(["30023:pk:old"]));
     await state().fetchBookmarks("me");
     expect(state().bookmarkedIds).toEqual(["old-note"]);
+    expect(state().bookmarkedArticleAddrs).toEqual(["30023:pk:old"]);
     expect(localStorage.getItem("wrystr_bookmarks")).toBeNull();
     expect(localStorage.getItem("wrystr_bookmarks_articles")).toBeNull();
     setCurrentAccount("other");
@@ -119,7 +114,7 @@ describe("fetchBookmarks: how the load ended", () => {
     localStorage.setItem("wrystr_bookmarks", JSON.stringify(["old-note"]));
     const setItem = Storage.prototype.setItem;
     const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
-      if (key.startsWith("wrystr_bookmark_changes_")) throw new DOMException("full", "QuotaExceededError");
+      if (key.startsWith("wrystr_bookmark_changes_") && value.includes("old-note")) throw new DOMException("full", "QuotaExceededError");
       return setItem.call(this, key, value);
     });
     try {

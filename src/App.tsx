@@ -43,6 +43,7 @@ import { useUIStore, keptViews, keptHashtags, type View } from "./stores/ui";
 import { KeptView } from "./components/shared/KeptView";
 import { IdentityBanner, BackupBanner } from "./components/shared/Banners";
 import { SignupOverlay } from "./components/shared/SignupOverlay";
+import { ListQuestionDialog } from "./components/shared/ListQuestionDialog";
 import { getTheme, applyTheme } from "./lib/themes";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { listenForLaunchCommands, launchCommandsReady } from "./lib/launchCommands";
@@ -199,6 +200,7 @@ function App() {
       {showDebugPanel && <DebugPanel onClose={toggleDebugPanel} />}
       {showHelp && <HelpModal onClose={toggleHelp} />}
       <SignupOverlay />
+      <ListQuestionDialog />
     </div>
   );
 }

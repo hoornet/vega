@@ -3,9 +3,11 @@ import { fetchReplaceableList, publishReplaceableList, type ListResult } from ".
 import { type LoadOutcome } from "../lib/listLoad";
 import { useToastStore } from "./toast";
 import { forThisAccount } from "../lib/toastActions";
+import { savedListQuestion, type KeptList } from "./savedListReview";
+import { askAboutList, askedAlready, checkFirst, listReturned, whatItHolds } from "./listQuestion";
 import { currentAccount, stillAccount } from "../lib/currentAccount";
-import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, savedAsReadOnly, notTakenBy, recordNotTaken, type ListChanges, type ListSnapshot } from "../lib/lists";
-import { parseStoredContactList } from "../lib/contacts";
+import { tagValues, withListChanges, recordChange, hasChanges, noChanges, oldEntries, withOldAdded, withoutOld, parseStoredChanges, listHeldByAnotherAccount, storedKeys, savedAsReadOnly, notTakenBy, recordNotTaken, standingOf, emptyList, type ListChanges, type ListSnapshot } from "../lib/lists";
+import { parseStoredBase } from "../lib/contacts";
 import { debug } from "../lib/debug";
 
 // The bookmark list (kind 10003) is a replaceable event, like the contact
@@ -20,7 +22,7 @@ import { debug } from "../lib/debug";
 // have been read. See `lib/lists.ts` and the contact list section of CLAUDE.md.
 
 const BOOKMARK_KIND = 10003;
-/** The lists older builds kept for the whole computer; their entries become the first account's changes, and they are then removed. */
+/** The lists older builds kept for the whole computer; the first account takes them over, and they are then removed. */
 const LEGACY_IDS_KEY = "wrystr_bookmarks";
 const LEGACY_ADDRS_KEY = "wrystr_bookmarks_articles";
 /** The accounts that loaded their bookmarks while the old lists were here without taking them: see `notTakenBy`. */
@@ -29,7 +31,7 @@ const baseKey = (pubkey: string) => `wrystr_bookmark_list_${pubkey}`;
 const changesKey = (pubkey: string) => `wrystr_bookmark_changes_${pubkey}`;
 
 function loadBase(pubkey: string): ListSnapshot | null {
-  try { return parseStoredContactList(localStorage.getItem(baseKey(pubkey))); } catch { return null; }
+  try { return parseStoredBase(localStorage.getItem(baseKey(pubkey))); } catch { return null; }
 }
 function saveBase(pubkey: string, base: ListSnapshot): void {
   try { localStorage.setItem(baseKey(pubkey), JSON.stringify(base)); } catch { /* storage full: read again next time */ }
@@ -40,6 +42,10 @@ function loadChanges(pubkey: string): ListChanges {
 function saveChanges(pubkey: string, changes: ListChanges): boolean {
   try { localStorage.setItem(changesKey(pubkey), JSON.stringify(changes)); return true; } catch { /* storage full: the change is shown, and lost at restart */ return false; }
 }
+const kept = (pubkey: string): KeptList => ({
+  base: () => loadBase(pubkey), changes: () => loadChanges(pubkey),
+  saveBase: (base) => saveBase(pubkey, base), saveChanges: (changes) => { saveChanges(pubkey, changes); },
+});
 
 function legacyList(key: string): string[] {
   try {
@@ -52,7 +58,7 @@ function legacyList(key: string): string[] {
 
 /**
  * The bookmarks an older build kept for the whole computer, taken as this
- * account's changes if no account here has taken them yet, then let go of.
+ * account's to review if no account here has taken them yet, then let go of.
  * Only the first account that can sign gets them: see `listHeldByAnotherAccount`
  * and `savedAsReadOnly`.
  */
@@ -62,13 +68,14 @@ function adoptLegacyBookmarks(pubkey: string): void {
   if (!present) return;
   if (savedAsReadOnly(pubkey)) { recordNotTaken(SKIPS_KEY, pubkey); return; } // left for an account that can publish them
   const skipped = notTakenBy(SKIPS_KEY);
-  const taken = (loadBase(pubkey) !== null && !skipped.has(pubkey)) || hasChanges(loadChanges(pubkey))
+  const taken = (loadBase(pubkey) !== null && !skipped.has(pubkey)) || hasChanges(withOldAdded(loadChanges(pubkey)))
     || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey, (pk) => savedAsReadOnly(pk) || skipped.has(pk));
   if (!taken) {
-    let changes = loadChanges(pubkey);
-    for (const id of legacyList(LEGACY_IDS_KEY)) changes = recordChange(changes, "e", { add: id });
-    for (const addr of legacyList(LEGACY_ADDRS_KEY)) changes = recordChange(changes, "a", { add: addr });
-    if (hasChanges(changes)) {
+    const changes = loadChanges(pubkey);
+    for (const [tag, old] of [["e", legacyList(LEGACY_IDS_KEY)], ["a", legacyList(LEGACY_ADDRS_KEY)]] as const) {
+      if (old.length > 0) changes[tag] = { ...(changes[tag] ?? { add: [], remove: [] }), old };
+    }
+    if (hasChanges(withOldAdded(changes))) {
       // Recorded first: if the handover cannot be saved, the relays' copy this load keeps must not read as "taken".
       if (!recordNotTaken(SKIPS_KEY, pubkey)) return; // storage full: nothing is handed over or removed
       if (!saveChanges(pubkey, changes)) return; // kept for the next start
@@ -83,7 +90,7 @@ function adoptLegacyBookmarks(pubkey: string): void {
 
 /** This account's bookmarks as this device knows them: the relays' list with this device's changes. */
 function shown(pubkey: string): { bookmarkedIds: string[]; bookmarkedArticleAddrs: string[] } {
-  const tags = withListChanges(loadBase(pubkey)?.tags ?? [], loadChanges(pubkey));
+  const tags = withListChanges(loadBase(pubkey)?.tags ?? [], withOldAdded(loadChanges(pubkey)));
   return { bookmarkedIds: tagValues(tags, "e"), bookmarkedArticleAddrs: tagValues(tags, "a") };
 }
 
@@ -129,6 +136,8 @@ interface BookmarkState {
 const FAILED = "publish:bookmarks";
 const NO_KEY = "Couldn't publish your bookmarks: you are not signed in with a key that can sign.";
 
+/** Accounts for which every relay asked answered, in this session, that there is no list, until one is read or published: with storage full, nothing else here knows of that one. */
+const saidNone = new Set<string>();
 // How many changes each account has made in this session. A publish clears
 // the record only if none was made while it was on its way.
 const revisions = new Map<string, number>();
@@ -157,9 +166,24 @@ function inTurn(round: () => Promise<void>): Promise<void> {
 /** The base after a read; see the mute store's `settleBase`. */
 function settleBase(pubkey: string, read: ListResult): ListSnapshot | null {
   const base = loadBase(pubkey);
-  if (read.status === "found" && (!base || read.list.createdAt >= base.createdAt)) { saveBase(pubkey, read.list); return read.list; }
-  if (read.status === "none" && !base) { const first = { tags: [], content: "", createdAt: 0 }; saveBase(pubkey, first); return first; }
-  return base;
+  if (read.status === "found") saidNone.delete(pubkey);
+  if (read.status === "found" && (!base || read.list.createdAt >= base.createdAt)) { saveBase(pubkey, read.list); listReturned("bookmarks", pubkey); return read.list; }
+  if (read.status === "none") {
+    saidNone.add(pubkey);
+    if (!base) saveBase(pubkey, emptyList());
+  }
+  return base ?? (saidNone.has(pubkey) ? emptyList() : null);
+}
+
+/** See the mute store's `askWhose`. */
+function askWhose(pubkey: string, read: ListResult): void {
+  if (savedAsReadOnly(pubkey)) return;
+  askAboutList(savedListQuestion("bookmarks", pubkey, read, kept(pubkey), ({ tags, content }) => ({
+    holds: whatItHolds({ tags, content }, ["e", "a"], [[tagValues(tags, "e").length, "note", "notes"], [tagValues(tags, "a").length, "article", "articles"]]),
+  }), () => {
+    show(pubkey);
+    void inTurn(() => reconcile(pubkey, "retry"));
+  }), checkFirst("bookmarks"), FAILED);
 }
 
 /**
@@ -188,16 +212,26 @@ async function reconcile(pubkey: string, why: "start" | "change" | "retry"): Pro
 
   const known = settleBase(pubkey, read);
   show(pubkey);
-  if (!known) {
-    // Could not tell what the relays hold, and nothing was read before.
-    if (read.status === "unknown") setState({ listOutcome: "unreachable" });
+  const standing = standingOf(read, known);
+  const old = known && standing === "usable" ? oldEntries(loadChanges(pubkey), known.tags) : [];
+  if (known && (standing === "ask" || old.length > 0)) {
+    setState({ listOutcome: "answered" });
+    if (why !== "start" || (hasChanges(loadChanges(pubkey)) && !askedAlready("bookmarks", pubkey))) askWhose(pubkey, read);
+    return;
+  }
+  if (!known || standing === "unread") {
+    // Could not tell what the relays hold, and there is no list to build on.
+    if (read.status === "unknown") setState({ listOutcome: known ? "answered" : "unreachable" });
     if (why !== "start") sayNotPublished(pubkey, "Couldn't publish your bookmarks: the list on your relays could not be read. The change is kept on this device, and Vega will try again when it next starts.");
     return;
   }
   setState({ listOutcome: "answered" });
   const base = known;
 
-  const changes = loadChanges(pubkey);
+  const recorded = loadChanges(pubkey);
+  const changes = withoutOld(recorded);
+  // Old entries that are on the list by now need no review.
+  if (oldEntries(recorded, []).length > 0) saveChanges(pubkey, changes);
   if (!hasChanges(changes)) return;
   const removes = Object.values(changes).some((c) => c.remove.length > 0);
   const revision = revisions.get(pubkey) ?? 0;
@@ -211,6 +245,7 @@ async function reconcile(pubkey: string, why: "start" | "change" | "retry"): Pro
       return;
     }
     if ((revisions.get(pubkey) ?? 0) === revision) saveChanges(pubkey, noChanges());
+    saidNone.delete(pubkey);
     saveBase(pubkey, { tags, content: base.content, createdAt: published });
     show(pubkey);
     toasts.removeByKey(FAILED);
