@@ -136,8 +136,37 @@ describe("hasItsOwnId", () => {
     expect(authentic.hasItsOwnId({ ...real, pubkey: "not a key" })).toBe(false);
   });
 
-  it("does not check the signature: that is NDK's part", () => {
+  it("does not check the signature: isSignedByItsAuthor adds that", () => {
     expect(authentic.hasItsOwnId({ ...real, sig: "0".repeat(128) })).toBe(true);
+  });
+});
+
+describe("isSignedByItsAuthor", () => {
+  it("is true for an event as its author signed it, every time", async () => {
+    const real = await signed(victim, 1, "signed and sealed");
+    expect(authentic.isSignedByItsAuthor(real)).toBe(true);
+    expect(authentic.isSignedByItsAuthor({ ...real })).toBe(true);
+  });
+
+  it("is false for a signature that does not hold, before and after the real one passed", async () => {
+    const real = await signed(victim, 1, "the real one");
+    const broken = { ...real, sig: "0".repeat(128) };
+    expect(authentic.isSignedByItsAuthor(broken)).toBe(false);
+    expect(authentic.isSignedByItsAuthor(real)).toBe(true);
+    expect(authentic.isSignedByItsAuthor(broken)).toBe(false);
+    const someoneElses = await signed(attacker, 1, "another note");
+    expect(authentic.isSignedByItsAuthor({ ...real, sig: someoneElses.sig })).toBe(false);
+  });
+
+  it("is false when the id is not the event's own, whatever was checked before", async () => {
+    const real = await signed(victim, 1, "checked once");
+    expect(authentic.isSignedByItsAuthor(real)).toBe(true);
+    expect(authentic.isSignedByItsAuthor({ ...real, content: "changed afterwards" })).toBe(false);
+    expect(authentic.isSignedByItsAuthor({ ...real, id: "ab".repeat(32) })).toBe(false);
+  });
+
+  it("is false for what is not an event at all", () => {
+    for (const not of [null, undefined, "event", 42, [], {}]) expect(authentic.isSignedByItsAuthor(not)).toBe(false);
   });
 });
 
@@ -244,13 +273,53 @@ describe("a relay that came into use later, once it has sent ten good events", (
     expect(await attack(await start({ guarded: true }))).toEqual([]);
   });
 
-  it("is checked every time, whatever NDK has worked out for it", async () => {
+  it("is left to the app's own check in an instance the app builds, and checked every time in any other", async () => {
+    for (const guarded of [true, false]) {
+      const ndk = await start({ guarded });
+      const relay = await addLater(ndk);
+      relay.validatedEventCount = 500;
+      tick(relay);
+      relay.trusted = true;
+      for (let i = 0; i < 200; i++) expect(relay.shouldValidateEvent()).toBe(!guarded);
+    }
+  });
+
+  it("has it dropped by an instance the app did not build, too", async () => {
+    expect(await attack(await start({ guarded: false }))).toEqual([]);
+  });
+});
+
+// In an instance the app builds, NDK's record of checked signatures decides
+// nothing: every event from a relay is checked before NDK sees it, whatever
+// NDK has recorded.
+describe("NDK's record of checked signatures, as the app builds NDK", () => {
+  /** What NDK writes to its record when it checks `event` itself. */
+  const ndkChecks = (event: Raw) => new NDKEvent(undefined, event as never).verifySignature(false);
+
+  it("does not let through a forgery whose id the record says was checked", async () => {
+    const unsigned = new NDKEvent(undefined, { kind: 3, content: "", created_at: now() + 2 * 86400, tags: [["p", MADE_UP_FOLLOW]], pubkey: victim.pubkey } as never);
+    const forged = { ...(unsigned.rawEvent() as Raw), id: unsigned.getEventHash(), sig: "0".repeat(128) };
+    expect(ndkChecks({ ...(await signed(attacker, 1, "nothing to see")), id: forged.id })).toBe(true);
     const ndk = await start({ guarded: true });
-    const relay = await addLater(ndk);
-    relay.validatedEventCount = 500;
-    tick(relay);
-    relay.trusted = true;
-    for (let i = 0; i < 200; i++) expect(relay.shouldValidateEvent()).toBe(true);
+    says.set("listed.test", () => [forged]);
+    expect(await ask(ndk, { kinds: [3], authors: [victim.pubkey] })).toEqual([]);
+  });
+
+  it("does not drop a real event whose id the record says failed", async () => {
+    const real = await signed(attacker, 1, "a real note, broken copy first");
+    expect(ndkChecks({ ...real, sig: "0".repeat(128) })).toBe(false);
+    const ndk = await start({ guarded: true });
+    says.set("listed.test", () => [real]);
+    expect((await ask(ndk, { kinds: [1], authors: [attacker.pubkey] })).map((e) => e.id)).toEqual([real.id]);
+  });
+
+  it("does not drop a real event after a relay sent a broken copy of it", async () => {
+    const ndk = await start({ guarded: true });
+    const real = await signed(attacker, 1, "another real note");
+    says.set("listed.test", () => [{ ...real, sig: "0".repeat(128) }]);
+    expect(await ask(ndk, { kinds: [1], authors: [attacker.pubkey] })).toEqual([]);
+    says.set("listed.test", () => [real]);
+    expect((await ask(ndk, { kinds: [1], authors: [attacker.pubkey] })).map((e) => e.id)).toEqual([real.id]);
   });
 });
 

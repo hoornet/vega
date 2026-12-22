@@ -681,6 +681,7 @@ fn open_db_with(
 
     let conn = open_or_set_aside(&path, relay::db::RELAY_TABLES, rename)?;
     create_cache_tables(&conn)?;
+    update_cache(&conn);
     Ok(conn)
 }
 
@@ -737,6 +738,82 @@ fn create_cache_tables(conn: &Connection) -> rusqlite::Result<()> {
          );
          CREATE INDEX IF NOT EXISTS idx_bookmarks_owner ON bookmarked_notes(owner_pubkey);",
     )
+}
+
+/// The version of what this cache holds (`PRAGMA user_version`): what an earlier Vega
+/// cached is brought up to this one's checks once, at the first open.
+///
+/// 1 (v0.17.4): a cached event whose id is not its hash, or whose signature does not
+/// hold, is removed (checked as the built-in relay checks what it is sent), and cached
+/// profiles are dated zero. The lists kept in localStorage get the same in
+/// `src/lib/cacheVersion.ts`.
+const CACHE_VERSION: i64 = 1;
+
+/// A step that fails leaves the version where it was, to be tried at the next start.
+fn update_cache(conn: &Connection) {
+    if let Err(e) = try_update_cache(conn) {
+        eprintln!("[db] the cache could not be brought up to date this time: {e}");
+    }
+}
+
+fn try_update_cache(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::types::Value;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version >= CACHE_VERSION {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    for table in ["notes", "notifications", "bookmarked_notes"] {
+        let unsigned: Vec<i64> = {
+            let mut stmt = tx.prepare(&format!("SELECT rowid, raw FROM {table}"))?;
+            let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Value>(1)?)))?;
+            let mut out = Vec::new();
+            for row in rows {
+                // Read as whatever SQLite holds: a row that is not text is removed
+                // too, rather than failing this step at every start.
+                let (rowid, raw) = row?;
+                if !matches!(&raw, Value::Text(raw) if signed_by_its_author(raw)) {
+                    out.push(rowid);
+                }
+            }
+            out
+        };
+        for rowid in unsigned {
+            tx.execute(&format!("DELETE FROM {table} WHERE rowid=?1"), [rowid])?;
+        }
+    }
+    let profiles: Vec<(i64, Value)> = {
+        let mut stmt = tx.prepare("SELECT rowid, content FROM profiles")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (rowid, content) in profiles {
+        let profile = match &content {
+            Value::Text(content) => serde_json::from_str::<serde_json::Value>(content).ok(),
+            _ => None,
+        };
+        match profile {
+            Some(serde_json::Value::Object(mut profile)) => {
+                if profile.contains_key("created_at") {
+                    profile.insert("created_at".into(), 0.into());
+                    let dated_zero = serde_json::Value::Object(profile).to_string();
+                    tx.execute("UPDATE profiles SET content=?1 WHERE rowid=?2", params![dated_zero, rowid])?;
+                }
+            }
+            // Not a profile: nothing reads it as one, and the next read writes it again.
+            _ => {
+                tx.execute("DELETE FROM profiles WHERE rowid=?1", [rowid])?;
+            }
+        }
+    }
+    tx.execute_batch(&format!("PRAGMA user_version = {CACHE_VERSION}"))?;
+    tx.commit()
+}
+
+fn signed_by_its_author(raw: &str) -> bool {
+    serde_json::from_str::<relay::event::Event>(raw)
+        .map(|event| event.verify_id() && event.verify_sig())
+        .unwrap_or(false)
 }
 
 #[tauri::command]
@@ -1483,8 +1560,9 @@ mod tests {
         cache_in_memory, create_cache_tables, enabled_proxy_url, is_damage, migrate_dir,
         migrate_dir_with, open_db, open_db_with, read_proxy_settings, rename_sqlite, sqlite_base,
         usable_proxy_settings, webview_proxy_url, write_proxy_settings, ProxySettings,
-        APP_IDENTIFIER, CACHE_TABLES, LEGACY_IDENTIFIER, NOWHERE_PROXY,
+        APP_IDENTIFIER, CACHE_TABLES, CACHE_VERSION, LEGACY_IDENTIFIER, NOWHERE_PROXY,
     };
+    use rusqlite::{params, Connection};
     use crate::relay::db::{create_relay_tables, open_relay_db, RELAY_TABLES};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1941,6 +2019,150 @@ mod tests {
             .expect("the table that was only in wrystr.db's WAL");
         assert_eq!(v, "kept");
         assert!(!dir.join("wrystr.db-wal").exists());
+        drop(conn);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A kind 1 signed by a fixed key, as a relay would send it.
+    fn signed_note(content: &str, created_at: u64) -> serde_json::Value {
+        use sha2::{Digest, Sha256};
+        let keypair = secp256k1::Keypair::from_secret_bytes([0x42; 32]).unwrap();
+        let pubkey = hex::encode(keypair.x_only_public_key().0.to_byte_array());
+        let hash = Sha256::digest(serde_json::json!([0, &pubkey, created_at, 1, [], content]).to_string().as_bytes());
+        let sig = secp256k1::schnorr::sign_no_aux_rand(hash.as_slice(), &keypair);
+        serde_json::json!({
+            "id": hex::encode(hash), "pubkey": pubkey, "created_at": created_at, "kind": 1,
+            "tags": [], "content": content, "sig": hex::encode(sig.to_byte_array()),
+        })
+    }
+
+    /// A note whose id is its hash and whose signature does not hold.
+    fn with_id_of(mut note: serde_json::Value, content: &str) -> serde_json::Value {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(
+            serde_json::json!([0, note["pubkey"], note["created_at"], 1, [], content]).to_string().as_bytes(),
+        );
+        note["content"] = content.into();
+        note["id"] = hex::encode(hash).into();
+        note
+    }
+
+    /// A cache as the version before `CACHE_VERSION` 1 left it.
+    fn earlier_cache(dir: &std::path::Path) -> Connection {
+        let conn = Connection::open(dir.join("vega.db")).unwrap();
+        create_cache_tables(&conn).unwrap();
+        conn
+    }
+
+    fn ids(conn: &Connection, table: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("SELECT id FROM {table} ORDER BY id")).unwrap();
+        stmt.query_map([], |row| row.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    #[test]
+    fn an_earlier_cache_keeps_only_events_signed_by_their_authors() {
+        let dir = scratch_root();
+        let good = signed_note("hello", 1_700_000_000);
+        let changed = { let mut n = signed_note("hello", 1_700_000_001); n["content"] = "changed".into(); n };
+        let resigned = with_id_of(signed_note("hello", 1_700_000_002), "changed, id too");
+        {
+            let conn = earlier_cache(&dir);
+            for (n, kind) in [(&good, 1), (&changed, 1), (&resigned, 1)] {
+                conn.execute(
+                    "INSERT INTO notes (id, pubkey, created_at, kind, raw) VALUES (?1,?2,?3,?4,?5)",
+                    params![n["id"].as_str().unwrap(), n["pubkey"].as_str().unwrap(), n["created_at"].as_i64().unwrap(), kind, n.to_string()],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO notes (id, pubkey, created_at, kind, raw) VALUES ('junk', '', 0, 1, 'not an event')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO notes (id, pubkey, created_at, kind, raw) VALUES ('blob', '', 0, 1, ?1)",
+                [good.to_string().into_bytes()],
+            )
+            .unwrap();
+            for (n, read) in [(&good, 1), (&resigned, 0)] {
+                conn.execute(
+                    "INSERT INTO notifications (id, owner_pubkey, pubkey, created_at, kind, notif_type, read, raw) \
+                     VALUES (?1,'me',?2,?3,1,'mention',?4,?5)",
+                    params![n["id"].as_str().unwrap(), n["pubkey"].as_str().unwrap(), n["created_at"].as_i64().unwrap(), read, n.to_string()],
+                )
+                .unwrap();
+            }
+            for n in [&good, &changed] {
+                conn.execute(
+                    "INSERT INTO bookmarked_notes (id, owner_pubkey, raw, cached_at) VALUES (?1,'me',?2,1)",
+                    params![n["id"].as_str().unwrap(), n.to_string()],
+                )
+                .unwrap();
+            }
+        }
+
+        let conn = open_db(dir.clone()).unwrap();
+        let good_id = vec![good["id"].as_str().unwrap().to_string()];
+        assert_eq!(ids(&conn, "notes"), good_id);
+        assert_eq!(ids(&conn, "notifications"), good_id);
+        assert_eq!(ids(&conn, "bookmarked_notes"), good_id);
+        let read: i64 = conn.query_row("SELECT read FROM notifications", [], |row| row.get(0)).unwrap();
+        assert_eq!(read, 1, "what was read here stays read");
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(version, CACHE_VERSION);
+        drop(conn);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_earlier_cache_has_its_profiles_dated_zero() {
+        let dir = scratch_root();
+        {
+            let conn = earlier_cache(&dir);
+            conn.execute(
+                "INSERT INTO profiles VALUES ('dated', '{\"name\":\"Ann\",\"picture\":\"https://p.example/a.png\",\"created_at\":1710000000}', 1)",
+                [],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO profiles VALUES ('undated', '{\"name\":\"Bo\"}', 1)", []).unwrap();
+            conn.execute("INSERT INTO profiles VALUES ('junk', 'not json', 1)", []).unwrap();
+            conn.execute("INSERT INTO profiles VALUES ('blob', x'7b7d', 1)", []).unwrap();
+        }
+
+        let conn = open_db(dir.clone()).unwrap();
+        let profile = |pubkey: &str| -> Option<serde_json::Value> {
+            conn.query_row("SELECT content FROM profiles WHERE pubkey=?1", [pubkey], |row| row.get::<_, String>(0))
+                .ok()
+                .map(|c| serde_json::from_str(&c).unwrap())
+        };
+        assert_eq!(
+            profile("dated"),
+            Some(serde_json::json!({ "name": "Ann", "picture": "https://p.example/a.png", "created_at": 0 })),
+        );
+        assert_eq!(profile("undated"), Some(serde_json::json!({ "name": "Bo" })));
+        assert_eq!(profile("junk"), None);
+        assert_eq!(profile("blob"), None, "a row that is not text is removed, not a reason to fail");
+        drop(conn);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_cache_is_brought_up_to_date_once() {
+        let dir = scratch_root();
+        drop(open_db(dir.clone()).unwrap());
+        // Written by this version: not checked again at the next start.
+        let conn = Connection::open(dir.join("vega.db")).unwrap();
+        conn.execute(
+            "INSERT INTO profiles VALUES ('later', '{\"name\":\"Cy\",\"created_at\":1700000000}', 1)",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let conn = open_db(dir.clone()).unwrap();
+        let content: String =
+            conn.query_row("SELECT content FROM profiles WHERE pubkey='later'", [], |row| row.get(0)).unwrap();
+        assert!(content.contains("1700000000"), "{content}");
         drop(conn);
         fs::remove_dir_all(&dir).ok();
     }

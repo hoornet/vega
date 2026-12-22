@@ -1,4 +1,4 @@
-import NDK, { NDKEvent, NDKKind, NDKRelay, NDKRelaySet, giftWrap, giftUnwrap } from "@nostr-dev-kit/ndk";
+import NDK, { NDKEvent, NDKKind, NDKRelay, NDKRelaySet, giftWrap } from "@nostr-dev-kit/ndk";
 import {
   getNDK,
   fetchWithTimeout,
@@ -12,6 +12,7 @@ import {
   SINGLE_TIMEOUT,
 } from "./core";
 import { fetchUserDMRelayList } from "./relays";
+import { InvalidGiftWrap, openGiftWrap } from "./unwrap";
 import {
   getOwnDMRelayUrls,
   getRelayAuthScope,
@@ -304,15 +305,15 @@ let _unwrapFailureNotified = false;
 let _unexpectedKindNotified = false;
 
 export async function unwrapGiftWraps(events: NDKEvent[]): Promise<NDKEvent[]> {
-  const instance = getNDK();
-  if (!instance.signer) return [];
+  const signer = getNDK().signer;
+  if (!signer) return [];
   const rumors: NDKEvent[] = [];
   let failures = 0;
   const unexpectedKinds = new Set<number>();
 
   // Unwrap in bounded batches rather than one at a time.
   //
-  // `giftUnwrap` decrypts twice per wrap — once for the wrapper, once for the
+  // `openGiftWrap` decrypts twice per wrap — once for the wrapper, once for the
   // seal — and with a remote signer each of those is an RPC round-trip. Done
   // sequentially at a measured ~130ms per trip, 500 wraps is over two minutes.
   // With a local key the same work is in-process and free, which is why this
@@ -339,15 +340,19 @@ export async function unwrapGiftWraps(events: NDKEvent[]): Promise<NDKEvent[]> {
         // Full id for the cache key; truncated only for logging.
         const id = wrap.id;
         try {
-          return { id, rumor: await giftUnwrap(wrap, undefined, instance.signer) };
+          return { id, rumor: await openGiftWrap(wrap, signer) };
         } catch (err) {
           debug.warn(`[DM] unwrap failed for event ${id?.slice(0, 8)}:`, err);
+          // Opened, but not a valid message: dropped like any event that fails
+          // its checks, and not counted as one the signer could not decrypt.
+          if (err instanceof InvalidGiftWrap) return { id, invalid: true as const };
           return { id, failed: true as const };
         }
       }),
     );
 
     for (const result of settled) {
+      if ("invalid" in result) continue;
       if ("failed" in result) { failures++; continue; }
       const rumor = result.rumor;
       if (!rumor) continue;
