@@ -29,7 +29,7 @@ vi.mock("../../stores/toast", () => ({
   useToastStore: { getState: () => ({ addToast }) },
 }));
 
-import { unwrapGiftWraps, clearDecryptedDMCache } from "./dms";
+import { unwrapGiftWraps, clearDecryptedDMCache, inConversation } from "./dms";
 
 const wrap = (id: string) => ({ id }) as never;
 
@@ -232,5 +232,17 @@ describe("decrypted message cache", () => {
 
     await unwrapGiftWraps([wrap("a")]);
     expect(openWrap).toHaveBeenCalledTimes(1); // decrypted again, as the new identity
+  });
+});
+
+describe("inConversation", () => {
+  const me = "a".repeat(64), bob = "b".repeat(64), carol = "c".repeat(64);
+  it("holds Bob's messages and yours to Bob", () => {
+    expect(inConversation({ pubkey: bob, tags: [["p", me]] }, me, bob)).toBe(true);
+    expect(inConversation({ pubkey: me, tags: [["p", bob]] }, me, bob)).toBe(true);
+  });
+  it("holds nobody else's", () => {
+    expect(inConversation({ pubkey: carol, tags: [["p", bob]] }, me, bob)).toBe(false);
+    expect(inConversation({ pubkey: me, tags: [["p", carol]] }, me, bob)).toBe(false);
   });
 });

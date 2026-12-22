@@ -464,6 +464,12 @@ export async function fetchDMConversations(myPubkey: string): Promise<NDKEvent[]
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
 }
 
+/** Whether a NIP-17 message belongs to the conversation with `theirPubkey`: theirs, or yours to them. */
+export function inConversation(message: { pubkey: string; tags: string[][] }, myPubkey: string, theirPubkey: string): boolean {
+  if (message.pubkey === theirPubkey) return true;
+  return message.pubkey === myPubkey && message.tags.find((t) => t[0] === "p")?.[1] === theirPubkey;
+}
+
 export async function fetchDMThread(myPubkey: string, theirPubkey: string): Promise<NDKEvent[]> {
   const instance = getNDK();
   // Fetch NIP-04 and NIP-17 in parallel with timeouts
@@ -475,12 +481,8 @@ export async function fetchDMThread(myPubkey: string, theirPubkey: string): Prom
 
   debug.log(`[DM] fetchThread: nip04FromThem=${fromThem.size} nip04FromMe=${fromMe.size} giftWraps=${giftWrapEvents.length}`);
 
-  // Unwrap NIP-17 and filter to only messages from/to this partner
   const allRumors = await unwrapGiftWraps(giftWrapEvents);
-  const partnerRumors = allRumors.filter((r) => {
-    const pTag = r.tags.find((t) => t[0] === "p")?.[1];
-    return r.pubkey === theirPubkey || pTag === theirPubkey;
-  });
+  const partnerRumors = allRumors.filter((r) => inConversation(r, myPubkey, theirPubkey));
 
   return [...Array.from(fromThem), ...Array.from(fromMe), ...partnerRumors]
     .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
