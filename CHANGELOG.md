@@ -2,6 +2,20 @@
 
 > Note: entries for v0.12.10 through v0.13.1 live in the [GitHub Releases](https://github.com/hoornet/vega/releases) notes; this file resumes at v0.13.2. The release notes on GitHub are the richer record — this file is the summary.
 
+## v0.17.5 — Check your saved lists (2026-12-22)
+
+### Added
+- A review of saved lists. When an earlier version saved the follow list, the mutes, the bookmarks, the media servers or the podcast subscriptions, and the relays that answer have no such list, the saved one is shown and nothing is published from it until its owner chooses "Use this list" or "Start empty". No file is uploaded while the media servers wait, to the built-in service either. The review is offered after a change to the list or an attached file, at the start when a change made here is waiting for it (once per session, or switch to the account), and in Settings for the media servers. A list a relay returns replaces the saved one and ends the review. "Start empty" needs an answer from every relay of the account, and the dialog names those that were not connected. Read-only accounts get no message about it (86b7bcf).
+- Mutes, bookmarks and podcasts that an earlier version recorded as added here and had not published are kept and asked about too, with "Add them" and "Leave them out" when the relays have a list. Vega no longer publishes them by itself at the start (86b7bcf).
+
+### Changed
+- "The relays have no list" is remembered for one session, not across restarts. Until a relay has answered, a first list is not published, and no file goes to the built-in service unless the account allowed that in Settings (86b7bcf).
+- Notifications and messages asked of the relays, and notifications loaded from and pruned in `vega.db`, share one time window (38c8239).
+
+### Fixed
+- A zap or a message is announced once when two polls overlap, and a new follower once when two relays return different versions of their contact list (38c8239).
+- A relay at `ws://localhost:<port>` or `ws://127.0.0.1:<port>` in the relay list counts as the user's own when the follow, mute, bookmark and media server lists are read. It was taken for the built-in relay, so with no other relay connected Vega never concluded that there was no list yet: a first one could not be published, and no file was uploaded (86b7bcf).
+
 ## v0.17.4 — Shorter waits when a relay is down (2026-12-22)
 
 ### Changed

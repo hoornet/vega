@@ -71,6 +71,11 @@
   </branding>
 
   <releases>
+    <release version="0.17.5" date="2026-12-22">
+      <description>
+        <p>If your relays don't return a follow, mute, bookmark, podcast or media server list that an earlier version saved, Vega asks you to check it before it publishes anything from it. We recommend that everyone updates. A new follower, a zap or a message is no longer announced twice, and a relay on your own computer counts as yours when Vega looks for your lists.</p>
+      </description>
+    </release>
     <release version="0.17.4" date="2026-12-22">
       <description>
         <p>When a relay is down, Vega starts loading the feed, returns text search results and reaches a remote signer sooner. Incoming posts and private messages are checked more strictly, so please update. nostr.build is the only built-in upload service. A bunker link that names no relay is refused at once, with the reason. On Linux, Back returns to the post you left in the feed.</p>
