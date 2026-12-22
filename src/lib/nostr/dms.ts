@@ -13,6 +13,7 @@ import {
 } from "./core";
 import { fetchUserDMRelayList } from "./relays";
 import { InvalidGiftWrap, openGiftWrap } from "./unwrap";
+import { newestEvents, untilTomorrow } from "./until";
 import {
   getOwnDMRelayUrls,
   getRelayAuthScope,
@@ -177,8 +178,14 @@ function dmRelaySet(dmRelays: string[], instance: NDK): NDKRelaySet | undefined 
  * difference between "your inbox is empty" and "the relay refused to answer
  * until you identified yourself": it resolved on a bare timer with no `closed`
  * handler, and both cases produced `[]` after 8 seconds.
+ *
+ * NIP-59 dates a wrap in the past, and the message inside has a date of its own.
  */
-export async function fetchGiftWraps(myPubkey: string, limit: number, timeoutMs: number): Promise<NDKEvent[]> {
+export function fetchGiftWraps(myPubkey: string, limit: number, timeoutMs: number): Promise<NDKEvent[]> {
+  return newestEvents((until) => giftWrapsUntil(until, myPubkey, limit, timeoutMs));
+}
+
+async function giftWrapsUntil(until: number, myPubkey: string, limit: number, timeoutMs: number): Promise<NDKEvent[]> {
   const instance = getNDK();
   const events: NDKEvent[] = [];
   // Ask the user's own published DM relays (kind 10050) as well as the pool.
@@ -193,7 +200,7 @@ export async function fetchGiftWraps(myPubkey: string, limit: number, timeoutMs:
     if (relaySet) debug.log(`[DM] fetching gift wraps via DM relays: ${ownDMRelays.join(", ")}`);
   }
   const sub = instance.subscribe(
-    { kinds: [1059 as NDKKind], "#p": [myPubkey], limit },
+    { kinds: [1059 as NDKKind], "#p": [myPubkey], until, limit },
     // From relays, not from this app's own publishing: see `fetchWithTimeout`.
     { closeOnEose: true, groupable: false, skipOptimisticPublishEvent: true },
     relaySet,
@@ -431,17 +438,16 @@ export async function fetchNewDMs(
   if (!instance.signer) return [];
 
   const [nip04, giftWrapEvents] = await Promise.all([
-    fetchWithTimeout(
-      instance,
-      { kinds: [NDKKind.EncryptedDirectMessage], "#p": [myPubkey], since: sinceRumorTs, limit },
-      FEED_TIMEOUT,
+    newestEvents(
+      (until) => fetchWithTimeout(instance, { kinds: [NDKKind.EncryptedDirectMessage], "#p": [myPubkey], since: sinceRumorTs, until, limit }, FEED_TIMEOUT),
     ),
     fetchGiftWraps(myPubkey, limit, FEED_TIMEOUT),
   ]);
 
   const rumors = await unwrapGiftWraps(giftWrapEvents);
-  return [...Array.from(nip04), ...rumors]
-    .filter((e) => e.pubkey !== myPubkey && (e.created_at ?? 0) > sinceRumorTs)
+  const latest = untilTomorrow();
+  return [...nip04, ...rumors]
+    .filter((e) => e.pubkey !== myPubkey && (e.created_at ?? 0) > sinceRumorTs && (e.created_at ?? 0) <= latest)
     .sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0));
 }
 
@@ -449,17 +455,17 @@ export async function fetchDMConversations(myPubkey: string): Promise<NDKEvent[]
   const instance = getNDK();
   // Fetch NIP-04 (legacy) and NIP-17 (gift-wrap) in parallel with timeouts
   const [nip04Received, nip04Sent, giftWrapEvents] = await Promise.all([
-    fetchWithTimeout(instance, { kinds: [NDKKind.EncryptedDirectMessage], "#p": [myPubkey], limit: 500 }, FEED_TIMEOUT),
+    newestEvents((until) => fetchWithTimeout(instance, { kinds: [NDKKind.EncryptedDirectMessage], "#p": [myPubkey], until, limit: 500 }, FEED_TIMEOUT)),
     fetchWithTimeout(instance, { kinds: [NDKKind.EncryptedDirectMessage], authors: [myPubkey], limit: 500 }, FEED_TIMEOUT),
     fetchGiftWraps(myPubkey, 500, FEED_TIMEOUT),
   ]);
 
-  debug.log(`[DM] fetchConversations: nip04Received=${nip04Received.size} nip04Sent=${nip04Sent.size} giftWraps=${giftWrapEvents.length}`);
+  debug.log(`[DM] fetchConversations: nip04Received=${nip04Received.length} nip04Sent=${nip04Sent.size} giftWraps=${giftWrapEvents.length}`);
   const nip17Rumors = await unwrapGiftWraps(giftWrapEvents);
   debug.log(`[DM] unwrapped ${nip17Rumors.length} NIP-17 rumors from ${giftWrapEvents.length} gift wraps`);
 
   const seen = new Set<string>();
-  return [...Array.from(nip04Received), ...Array.from(nip04Sent), ...nip17Rumors]
+  return [...nip04Received, ...Array.from(nip04Sent), ...nip17Rumors]
     .filter((e) => { if (seen.has(e.id!)) return false; seen.add(e.id!); return true; })
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
 }

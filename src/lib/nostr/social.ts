@@ -2,6 +2,7 @@ import { NDKEvent, NDKFilter, NDKKind, NDKUserProfile, profileFromEvent } from "
 import { signAs } from "./signer";
 import { fetchReplaceableList, publishReplaceableList } from "./lists";
 import { getNDK, fetchWithTimeout, fetchFromRelay, builtInRelayTest, FEED_TIMEOUT, publishToNetwork, relaysToAsk } from "./core";
+import { newestEvents } from "./until";
 import {
   type ContactListResult,
   type ContactListSnapshot,
@@ -245,21 +246,17 @@ export async function fetchFollowSuggestions(myFollows: string[]): Promise<{ pub
 export async function fetchMentions(pubkey: string, since: number, limit = 50): Promise<NDKEvent[]> {
   const instance = getNDK();
   // Use a longer timeout for #p queries — some relays are slow to index tag lookups
-  const events = await fetchWithTimeout(
-    instance,
-    { kinds: [NDKKind.Text], "#p": [pubkey], since, limit },
-    12000,
+  const events = await newestEvents(
+    (until) => fetchWithTimeout(instance, { kinds: [NDKKind.Text], "#p": [pubkey], since, until, limit }, 12000),
   );
-  return Array.from(events).sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
+  return events.sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
 }
 
 export async function fetchFollowers(pubkey: string, limit = 200): Promise<string[]> {
   const instance = getNDK();
   // #p queries on kind 3 are slow on most relays — give them extra time
-  const events = await fetchWithTimeout(
-    instance,
-    { kinds: [3 as NDKKind], "#p": [pubkey], limit },
-    15000,
+  const events = await newestEvents(
+    (until) => fetchWithTimeout(instance, { kinds: [3 as NDKKind], "#p": [pubkey], until, limit }, 15000),
   );
   const followerPubkeys = new Set<string>();
   for (const e of events) {
@@ -270,12 +267,8 @@ export async function fetchFollowers(pubkey: string, limit = 200): Promise<strin
 
 export async function fetchNewFollowers(pubkey: string, since: number, limit = 20): Promise<NDKEvent[]> {
   const instance = getNDK();
-  const filter: NDKFilter = {
-    kinds: [3 as NDKKind],
-    "#p": [pubkey],
-    since,
-    limit,
-  };
-  const events = await fetchWithTimeout(instance, filter, FEED_TIMEOUT);
-  return Array.from(events).sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
+  const events = await newestEvents(
+    (until) => fetchWithTimeout(instance, { kinds: [3 as NDKKind], "#p": [pubkey], since, until, limit }, FEED_TIMEOUT),
+  );
+  return events.sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
 }

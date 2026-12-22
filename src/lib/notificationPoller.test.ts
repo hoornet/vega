@@ -53,5 +53,14 @@ describe("DM notification high-water mark", () => {
     localStorage.setItem(`wrystr_dm_notified_through:${ALICE}`, "not-a-number");
     const mark = dmHighWater(ALICE);
     expect(mark).toBeGreaterThanOrEqual(now() - 2);
+    expect(dmHighWater(ALICE)).toBe(mark);
+    expect(localStorage.getItem(`wrystr_dm_notified_through:${ALICE}`)).toBe(String(mark));
+  });
+
+  it("is never later than now", () => {
+    setDmHighWater(ALICE, now() + 60);
+    // As written, and as read back.
+    expect(Number(localStorage.getItem(`wrystr_dm_notified_through:${ALICE}`))).toBeLessThanOrEqual(now());
+    expect(dmHighWater(ALICE)).toBeLessThanOrEqual(now());
   });
 });

@@ -908,11 +908,29 @@ fn db_save_notifications(
         )
         .map_err(|e| e.to_string())?;
     }
-    // Prune to newest 500 per owner
+    prune_notifications(&conn, &owner_pubkey, tomorrow()?)
+}
+
+fn unix_now() -> Result<i64, String> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .map_err(|e| e.to_string())
+}
+
+/// The upper bound for notifications: one day ahead, to allow for clock
+/// differences. The frontend asks the relays up to the same (`untilTomorrow`).
+fn tomorrow() -> Result<i64, String> {
+    Ok(unix_now()? + 86_400)
+}
+
+/// Keeps 500 rows of an account, the newest up to `latest` before any other.
+fn prune_notifications(conn: &Connection, owner_pubkey: &str, latest: i64) -> Result<(), String> {
     conn.execute(
         "DELETE FROM notifications WHERE owner_pubkey=?1 AND id NOT IN \
-         (SELECT id FROM notifications WHERE owner_pubkey=?1 ORDER BY created_at DESC LIMIT 500)",
-        params![owner_pubkey],
+         (SELECT id FROM notifications WHERE owner_pubkey=?1 \
+          ORDER BY created_at>?2, created_at DESC LIMIT 500)",
+        params![owner_pubkey, latest],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -925,13 +943,24 @@ fn db_load_notifications(
     limit: u32,
 ) -> Result<Vec<String>, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
+    load_notifications(&conn, &owner_pubkey, limit, tomorrow()?)
+}
+
+/// The newest notifications up to `latest`, newest first.
+fn load_notifications(
+    conn: &Connection,
+    owner_pubkey: &str,
+    limit: u32,
+    latest: i64,
+) -> Result<Vec<String>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT raw, read FROM notifications WHERE owner_pubkey=?1 ORDER BY created_at DESC LIMIT ?2",
+            "SELECT raw, read FROM notifications \
+             WHERE owner_pubkey=?1 AND created_at<=?3 ORDER BY created_at DESC LIMIT ?2",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![owner_pubkey, limit], |row| {
+        .query_map(params![owner_pubkey, limit, latest], |row| {
             let raw: String = row.get(0)?;
             let read: i32 = row.get(1)?;
             Ok(format!("{{\"raw\":{},\"read\":{}}}", raw, read))
@@ -970,15 +999,23 @@ fn db_newest_notification_ts(
     notif_type: String,
 ) -> Result<Option<i64>, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    match conn.query_row(
-        "SELECT MAX(created_at) FROM notifications WHERE owner_pubkey=?1 AND notif_type=?2",
-        params![owner_pubkey, notif_type],
-        |row| row.get::<_, Option<i64>>(0),
-    ) {
-        Ok(ts) => Ok(ts),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
+    newest_notification(&conn, &owner_pubkey, &notif_type, unix_now()?)
+}
+
+/// What the poller asks the relays from: the newest row of this kind up to `now`.
+fn newest_notification(
+    conn: &Connection,
+    owner_pubkey: &str,
+    notif_type: &str,
+    now: i64,
+) -> Result<Option<i64>, String> {
+    conn.query_row(
+        "SELECT MAX(created_at) FROM notifications \
+         WHERE owner_pubkey=?1 AND notif_type=?2 AND created_at<=?3",
+        params![owner_pubkey, notif_type, now],
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
 }
 
 // ── Followers cache ─────────────────────────────────────────────────────────
@@ -1558,7 +1595,8 @@ pub fn run() {
 mod tests {
     use super::{
         cache_in_memory, create_cache_tables, enabled_proxy_url, is_damage, migrate_dir,
-        migrate_dir_with, open_db, open_db_with, read_proxy_settings, rename_sqlite, sqlite_base,
+        migrate_dir_with, load_notifications, newest_notification,
+        open_db, open_db_with, prune_notifications, read_proxy_settings, rename_sqlite, sqlite_base,
         usable_proxy_settings, webview_proxy_url, write_proxy_settings, ProxySettings,
         APP_IDENTIFIER, CACHE_TABLES, CACHE_VERSION, LEGACY_IDENTIFIER, NOWHERE_PROXY,
     };
@@ -2591,5 +2629,53 @@ mod tests {
         assert!(fs::read(dir.join(kept)).unwrap() == wal, "{aside:?}");
         drop(conn);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_newest_notification_is_taken_up_to_now() {
+        let conn = cache_in_memory().unwrap();
+        let add = |id: &str, owner: &str, kind: &str, at: i64| {
+            conn.execute(
+                "INSERT INTO notifications (id, owner_pubkey, pubkey, created_at, kind, notif_type, raw) \
+                 VALUES (?1,?2,'p',?3,1,?4,'{}')",
+                params![id, owner, at, kind],
+            )
+            .unwrap();
+        };
+        let newest = |kind: &str| newest_notification(&conn, "me", kind, 1_000).unwrap();
+        assert_eq!(newest("mention"), None);
+        add("a", "me", "mention", 1_001);
+        assert_eq!(newest("mention"), None, "no row up to now");
+        add("b", "me", "mention", 900);
+        add("c", "me", "zap", 950);
+        add("d", "someone", "mention", 990);
+        assert_eq!(newest("mention"), Some(900));
+        add("e", "me", "mention", 1_000);
+        assert_eq!(newest("mention"), Some(1_000), "now itself counts");
+    }
+
+    #[test]
+    fn loading_and_pruning_share_one_upper_bound() {
+        let conn = cache_in_memory().unwrap();
+        let add = |id: &str, at: i64| {
+            conn.execute(
+                "INSERT INTO notifications (id, owner_pubkey, pubkey, created_at, kind, notif_type, raw) \
+                 VALUES (?1,'me','p',?2,1,'mention',?3)",
+                params![id, at, format!("\"{id}\"")],
+            )
+            .unwrap();
+        };
+        for i in 0..500 {
+            add(&format!("n{i}"), 1_000 + i);
+        }
+        add("outside", 10_001);
+        let shown = load_notifications(&conn, "me", 2, 10_000).unwrap();
+        assert_eq!(shown, [r#"{"raw":"n499","read":0}"#, r#"{"raw":"n498","read":0}"#]);
+
+        prune_notifications(&conn, "me", 10_000).unwrap();
+        let left = |id: &str| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM notifications WHERE id=?1", [id], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((left("outside"), left("n0")), (0, 1));
     }
 }
