@@ -2,6 +2,25 @@
 
 > Note: entries for v0.12.10 through v0.13.1 live in the [GitHub Releases](https://github.com/hoornet/vega/releases) notes; this file resumes at v0.13.2. The release notes on GitHub are the richer record — this file is the summary.
 
+## v0.17.4 — Shorter waits when a relay is down (2026-12-22)
+
+### Changed
+- Vega checks the id and signature of incoming events itself, with nostr-tools, and NDK does not check them again. NIP-17 messages are opened by Vega's own `openGiftWrap`, with stricter checks (a7f1510, ca22f61).
+- At the first start of this version the caches in SQLite and localStorage are brought up to these checks. The app now loads from `bootstrap.tsx`, after the localStorage step (a7f1510).
+- The start, a reconnect and a reset go on once every relay is connected, or once the first one other than the built-in relay is and the others have had 1.2 seconds, or as long again as the first one took, within the limits there were. NDK's `connect()` waits for every relay in the list, so one that was down held up fresh posts in Global for 15 seconds and in Following for four. On slow connections the reads of account lists, the own profile, podcast subscriptions and a writer's articles give the other relays more time the same way; they had a fixed 1.2 seconds (#311).
+- A search relay that is down gets one second more once another has answered, or as long again as that answer took; it used to take the whole limit. One that is up keeps its time (#311).
+- With the built-in relay on, its catch-up waits in the background for up to 15 seconds for the whole relay list, across a reset, and does not run when no other relay is connected (#311, #321).
+- nostr.build is the only built-in upload service; files.sovbit.host and nostrimg.com are gone from the sequence. An upload with no media server of its own, or one allowed to fall back from them, stops with the reason when nostr.build fails (#310).
+
+### Fixed
+- Bunker login, the restore at startup and an account switch listen for the signer on the relays that connect within five seconds, and add the others afterwards, so one relay that is up is enough when the signer is on it. NDK sends `connect` only after its subscription's EOSE, which one relay alone never brought about. The same holds when the signer moves the connection to other relays. A subscription that comes up late no longer sends a `connect` for an attempt that has timed out (#319). Reported in #312.
+- A `bunker://` link that names no relay is refused at once with the reason; it waited out two connection attempts and said to check the connection (#320).
+- Back to the feed comes out on the note it left. On Linux (WebKitGTK) the rows of the hidden feed were measured as 0 high, which could move the list by several notes; hidden rows now keep their last height, or the estimate (#308).
+
+### Maintenance
+- nostr-tools is a direct dependency, pinned to 2.23.3, the version the lockfile already had (a7f1510).
+- Tauri 2.13.1, which takes `chrono` 0.4 (RUSTSEC-2026-0543, in no build) out of the lockfile (#297).
+
 ## v0.17.3 — Your own media servers (2026-12-20)
 
 ### Added

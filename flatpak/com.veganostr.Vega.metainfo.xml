@@ -71,6 +71,11 @@
   </branding>
 
   <releases>
+    <release version="0.17.4" date="2026-12-22">
+      <description>
+        <p>When a relay is down, Vega starts loading the feed, returns text search results and reaches a remote signer sooner. Incoming posts and private messages are checked more strictly, so please update. nostr.build is the only built-in upload service. A bunker link that names no relay is refused at once, with the reason. On Linux, Back returns to the post you left in the feed.</p>
+      </description>
+    </release>
     <release version="0.17.3" date="2026-12-20">
       <description>
         <p>Choose your own Blossom media servers for the files you attach, under Settings, Account, Media uploads. If the servers listed there fail, Vega uses its built-in services only with your permission. Vega sends its name when you sign in with a bunker link that includes a secret. Lists and articles are signed only by the account they belong to, and an article update only by its writer. If Vega can't read or use your saved proxy settings, it makes no outside connections from startup on and offers to open Settings. The compose box and the reply box shrink back after posting.</p>
