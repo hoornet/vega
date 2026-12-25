@@ -29,6 +29,7 @@ import { fetchContactList, publishContactList } from "../lib/nostr";
 import type { ContactListResult, ContactListSnapshot } from "../lib/contacts";
 import { useUserStore } from "./user";
 import { useToastStore } from "./toast";
+import { askedAlready, useListQuestionStore } from "./listQuestion";
 import { currentAccount } from "../lib/currentAccount";
 import { forThisAccount } from "../lib/toastActions";
 
@@ -581,5 +582,98 @@ describe("the date a follow list goes out with", () => {
     const firstDate = await publishMock.mock.results[0].value;
     expect(second[1].createdAt).toBe(firstDate);
     expect(cached().createdAt).toBe(firstDate + 1);
+  });
+});
+
+describe("a saved follow list to review", () => {
+  const SOME_SILENT: ContactListResult = { status: "unknown", partly: true };
+  const KEY = `wrystr_contact_list_${ME}`;
+  const keep = () => localStorage.setItem(KEY, JSON.stringify(rich(0)));
+  const press = () => useToastStore.getState().toasts.find((t) => t.action?.label === "Check the list")?.action?.run();
+  const question = () => useListQuestionStore.getState().question;
+  const start = async (read: ContactListResult) => { keep(); fetchMock.mockResolvedValue(read); await state().fetchFollows(); };
+
+  it.each([["none has it", NONE, true], ["one is down", { status: "none", down: ["wss://down.example"] } as ContactListResult, false], ["one stays silent", SOME_SILENT, false]])("is put back after a follow, and the review is offered: %s", async (_, read, mayStartEmpty) => {
+    await start(read);
+    expect(state().follows).toEqual([A, B]);
+    expect(await state().follow(C)).toBe("failed");
+    expect(publishMock).not.toHaveBeenCalled();
+    expect(state().follows).toEqual([A, B]);
+    expect(question()).toBeNull();
+    press();
+    expect(question()).toMatchObject({ list: "follows", account: ME, people: [A, B], mayStartEmpty, holds: "2 people, 1 other entry and other content that Vega can't show" });
+    expect(fetchMock).toHaveBeenLastCalledWith(ME, {}); // given the full time to answer
+  });
+
+  it("goes out with the follow once its owner chose to use it", async () => {
+    await start(NONE);
+    await state().follow(C);
+    press();
+    useListQuestionStore.getState().answer("use");
+    await vi.advanceTimersByTimeAsync(5);
+    expect(publishMock).toHaveBeenCalledTimes(1);
+    expect(publishMock.mock.calls[0][1].content).toBe(RICH_CONTENT);
+    expect(publishMock.mock.calls[0][2]).toEqual([...RICH_TAGS, ["p", C]]);
+    expect(state().follows).toEqual([A, B, C]);
+    expect(toastMessages()).toContain("Follow list updated.");
+  });
+
+  it("is replaced by an empty one, and the follow goes out", async () => {
+    await start(NONE);
+    await state().follow(C);
+    press();
+    useListQuestionStore.getState().answer("empty");
+    await vi.advanceTimersByTimeAsync(5);
+    expect(publishMock.mock.calls.map((c) => c[2])).toEqual([[["p", C]]]);
+    expect(state().follows).toEqual([C]);
+  });
+
+  it("offers no review when no relay answers", async () => {
+    await start(UNKNOWN);
+    expect(await state().unfollow(A)).toBe("failed");
+    expect(publishMock).not.toHaveBeenCalled();
+    expect(state().follows).toEqual([A, B]);
+    expect(useToastStore.getState().toasts.map((t) => [t.message, t.action])).toEqual([["Couldn't load your follow list, so nothing was changed. Check your relays and try again.", undefined]]);
+  });
+
+  it("closes with a switch to another account, and is said again on the way back", async () => {
+    await start(NONE);
+    await state().follow(C);
+    press();
+    expect([question() !== null, askedAlready("follows", ME)]).toEqual([true, true]);
+    useUserStore.setState({ pubkey: "e".repeat(64) });
+    expect([question(), askedAlready("follows", ME)]).toEqual([null, false]);
+  });
+
+  it("gives way to the list a relay returns, and the open review closes", async () => {
+    await start(NONE);
+    await state().follow(C);
+    press();
+    fetchMock.mockResolvedValue(found({ tags: [["p", B]], content: "", createdAt: 5 }));
+    await state().fetchFollows();
+    expect(question()).toBeNull();
+    expect(state().follows).toEqual([B]);
+    expect(await state().follow(C)).toBe("done");
+    expect(publishMock.mock.calls[0][2]).toEqual([["p", B], ["p", C]]);
+  });
+
+  it("is not built on when it is empty, until the relays have said again that there is none", async () => {
+    localStorage.setItem(KEY, JSON.stringify({ tags: [], content: "", createdAt: 0 }));
+    fetchMock.mockResolvedValue(SOME_SILENT);
+    await state().fetchFollows();
+    expect(state().followsStatus).toBe("unknown");
+    expect(await state().follow(C)).toBe("failed");
+    expect(publishMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValue(NONE);
+    expect(await state().follow(C)).toBe("done");
+    expect(publishMock.mock.calls.map((c) => c[2])).toEqual([[["p", C]]]);
+  });
+
+  it("closes the review when the account changes", async () => {
+    await start(NONE);
+    await state().follow(C);
+    press();
+    loginAs(OTHER);
+    expect(question()).toBeNull();
   });
 });

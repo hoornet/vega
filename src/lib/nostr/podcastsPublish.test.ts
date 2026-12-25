@@ -20,10 +20,11 @@ vi.mock("./core", () => ({
   publishToNetwork,
   refuseAssistantInvocation: () => {},
   fetchFromRelay,
+  relaysToAsk,
+  relaysDown: (_ndk: unknown, asked: { url: string }[]) => [...ndk.pool.relays.values()].map((r) => r.url).filter((url) => !/^ws:/.test(url) && !asked.some((a) => a.url === url)),
   // The built-in relay: at a local address, and (here) never in the user's list.
   builtInRelayTest: () => (url: string) => /^ws:\/\/(127\.0\.0\.1|localhost):/.test(url),
 }));
-vi.mock("./social", () => ({ relaysToAsk }));
 
 import { fetchPodcastList, publishPodcastList } from "./podcasts";
 
@@ -89,6 +90,11 @@ describe("fetchPodcastList", () => {
   it("is 'none' only when every relay answered and none holds a list", async () => {
     relays({ [DAMUS]: HAS_NONE, [NOS]: HAS_NONE });
     expect(await fetchPodcastList(ME)).toEqual({ status: "none" });
+  });
+
+  it("says so when one of the relays was down, and so not asked", async () => {
+    relays({ [DAMUS]: HAS_NONE, [NOS]: "down" });
+    expect(await fetchPodcastList(ME)).toEqual({ status: "none", down: [NOS] });
   });
 
   // The relay that did not answer may be the one that holds it.

@@ -180,7 +180,8 @@ export const useNotificationsStore = create<NotificationsState>((set, get) => ({
       // Where the newest follower this device knows of stands, read before anything is saved: a
       // contact list newer than that, from someone not yet among the followers held, is a new
       // follower, whichever path finds it. With nothing known yet (a first run), nobody is "new".
-      const heldFollowers = get().notifications.filter((e) => e.kind === 3);
+      // Up to now, as the database is asked (`newest_notification`).
+      const heldFollowers = get().notifications.filter((e) => e.kind === 3 && (e.created_at ?? 0) <= now);
       const followerMark = followersFrom ?? (heldFollowers.length > 0
         ? Math.max(...heldFollowers.map((e) => e.created_at ?? 0))
         : await dbNewestNotificationTs(pubkey, "follower"));

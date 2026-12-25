@@ -24,8 +24,12 @@ export interface ContactListSnapshot {
 export type ContactListResult =
   /** The newest contact list any relay returned. `partly` when some relay never answered: it may hold a newer one. */
   | { status: "found"; list: ContactListSnapshot; partly?: true }
-  /** Every relay we asked answered, and none has a contact list for this key. */
-  | { status: "none" }
+  /**
+   * Every relay we asked answered, and none has a contact list for this key.
+   * Only connected ones are asked: `down` names the account's own that were
+   * not. They may hold the list, which matters where a copy would be let go of.
+   */
+  | { status: "none"; down?: string[] }
   /**
    * At least one relay never answered and none returned a list: we cannot say.
    * `partly` when another relay did answer, that it has none. Never enough to
@@ -114,6 +118,16 @@ export function parseStoredContactList(raw: string | null): ContactListSnapshot 
   } catch {
     return null;
   }
+}
+
+/**
+ * A saved list as the base for a change. An empty one dated zero is none: it
+ * is what was started from when the relays had no list in an earlier session,
+ * and they are asked again. One its owner started is dated one (`startedEmpty`).
+ */
+export function parseStoredBase(raw: string | null): ContactListSnapshot | null {
+  const list = parseStoredContactList(raw);
+  return list && list.createdAt === 0 && list.tags.length === 0 && list.content === "" ? null : list;
 }
 
 /**

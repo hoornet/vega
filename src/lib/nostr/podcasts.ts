@@ -1,7 +1,6 @@
 import { NDKEvent, NDKFilter, NDKKind } from "@nostr-dev-kit/ndk";
 import { signAs } from "./signer";
-import { getNDK, fetchFromRelay, builtInRelayTest, publishToNetwork } from "./core";
-import { relaysToAsk } from "./social";
+import { getNDK, fetchFromRelay, builtInRelayTest, publishToNetwork, relaysToAsk, relaysDown } from "./core";
 import type { PodcastShow } from "../../types/podcast";
 
 const KIND_BOOKMARK_SET = 30003 as NDKKind;
@@ -18,7 +17,8 @@ type StoredMeta = {
 /** What the network holds for an account's podcast list: a list, proof of no list, or "could not tell". */
 export type PodcastListResult =
   | { status: "found"; shows: PodcastShow[]; createdAt: number }
-  | { status: "none" }
+  /** `down`: one of the account's relays was not connected, and so not asked. */
+  | { status: "none"; down?: string[] }
   | { status: "unknown" };
 
 /** How long a relay gets to answer before its silence counts. */
@@ -61,7 +61,11 @@ export async function fetchPodcastList(pubkey: string): Promise<PodcastListResul
   const lists = answers
     .flatMap((answer) => answer.events)
     .filter((e) => e.kind === KIND_BOOKMARK_SET && e.pubkey === pubkey && e.tags.some((t) => t[0] === "d" && t[1] === D_TAG));
-  if (lists.length === 0) return answers.every((answer) => answer.answered) ? { status: "none" } : { status: "unknown" };
+  if (lists.length === 0) {
+    if (!answers.every((answer) => answer.answered)) return { status: "unknown" };
+    const down = relaysDown(instance, up);
+    return down.length > 0 ? { status: "none", down } : { status: "none" };
+  }
   const event = lists.sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))[0];
 
   const feedUrls = event.tags

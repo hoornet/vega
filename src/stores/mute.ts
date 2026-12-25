@@ -2,9 +2,11 @@ import { create } from "zustand";
 import { fetchReplaceableList, publishReplaceableList, type ListResult } from "../lib/nostr";
 import { useToastStore } from "./toast";
 import { forThisAccount } from "../lib/toastActions";
+import { savedListQuestion, type KeptList } from "./savedListReview";
+import { askAboutList, askedAlready, checkFirst, listReturned, whatItHolds } from "./listQuestion";
 import { currentAccount, stillAccount } from "../lib/currentAccount";
-import { tagValues, withListChanges, recordChange, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount, storedKeys, savedAsReadOnly, notTakenBy, recordNotTaken, type ListChanges, type ListSnapshot } from "../lib/lists";
-import { parseStoredContactList } from "../lib/contacts";
+import { tagValues, withListChanges, recordChange, hasChanges, noChanges, oldEntries, withOldAdded, withoutOld, parseStoredChanges, listHeldByAnotherAccount, storedKeys, savedAsReadOnly, notTakenBy, recordNotTaken, standingOf, emptyList, type ListChanges, type ListSnapshot } from "../lib/lists";
+import { parseStoredBase } from "../lib/contacts";
 import { debug } from "../lib/debug";
 
 // The mute list (kind 10000) is a replaceable event, like the contact list,
@@ -20,7 +22,7 @@ import { debug } from "../lib/debug";
 
 const MUTE_KIND = 10000;
 const KEYWORDS_KEY = "wrystr_muted_keywords";
-/** The one list older builds kept for the whole computer; its entries become the first account's changes, and it is then removed. */
+/** The one list older builds kept for the whole computer; the first account takes it over, and it is then removed. */
 const LEGACY_KEY = "wrystr_mutes";
 /** The accounts that loaded their mute list while the old list was here without taking it: see `notTakenBy`. */
 const SKIPS_KEY = "wrystr_mutes_not_taken_by";
@@ -28,7 +30,7 @@ const baseKey = (pubkey: string) => `wrystr_mute_list_${pubkey}`;
 const changesKey = (pubkey: string) => `wrystr_mute_changes_${pubkey}`;
 
 function loadBase(pubkey: string): ListSnapshot | null {
-  try { return parseStoredContactList(localStorage.getItem(baseKey(pubkey))); } catch { return null; }
+  try { return parseStoredBase(localStorage.getItem(baseKey(pubkey))); } catch { return null; }
 }
 function saveBase(pubkey: string, base: ListSnapshot): void {
   try { localStorage.setItem(baseKey(pubkey), JSON.stringify(base)); } catch { /* storage full: read again next time */ }
@@ -39,10 +41,14 @@ function loadChanges(pubkey: string): ListChanges {
 function saveChanges(pubkey: string, changes: ListChanges): boolean {
   try { localStorage.setItem(changesKey(pubkey), JSON.stringify(changes)); return true; } catch { /* storage full: the change is shown, and lost at restart */ return false; }
 }
+const kept = (pubkey: string): KeptList => ({
+  base: () => loadBase(pubkey), changes: () => loadChanges(pubkey),
+  saveBase: (base) => saveBase(pubkey, base), saveChanges: (changes) => { saveChanges(pubkey, changes); },
+});
 
 /**
  * The mutes an older build kept for the whole computer, taken as this
- * account's changes if no account here has taken them yet, then let go of.
+ * account's to review if no account here has taken them yet, then let go of.
  * Only the first account that can sign gets them: see `listHeldByAnotherAccount`
  * and `savedAsReadOnly`.
  */
@@ -57,14 +63,13 @@ function adoptLegacyMutes(pubkey: string): void {
     legacy = Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === "string") : [];
   } catch { /* nothing to adopt */ }
   const skipped = notTakenBy(SKIPS_KEY);
-  const taken = (loadBase(pubkey) !== null && !skipped.has(pubkey)) || hasChanges(loadChanges(pubkey))
+  const taken = (loadBase(pubkey) !== null && !skipped.has(pubkey)) || hasChanges(withOldAdded(loadChanges(pubkey)))
     || listHeldByAnotherAccount(storedKeys(), [baseKey(""), changesKey("")], pubkey, (pk) => savedAsReadOnly(pk) || skipped.has(pk));
   if (!taken && legacy.length > 0) {
     // Recorded first: if the handover cannot be saved, the relays' copy this load keeps must not read as "taken".
     if (!recordNotTaken(SKIPS_KEY, pubkey)) return; // storage full: nothing is handed over or removed
-    let changes = loadChanges(pubkey);
-    for (const pk of legacy) changes = recordChange(changes, "p", { add: pk });
-    if (!saveChanges(pubkey, changes)) return; // kept for the next start
+    const p = loadChanges(pubkey).p ?? { add: [], remove: [] };
+    if (!saveChanges(pubkey, { ...loadChanges(pubkey), p: { ...p, old: legacy } })) return; // kept for the next start
   }
   try {
     localStorage.removeItem(LEGACY_KEY);
@@ -74,7 +79,7 @@ function adoptLegacyMutes(pubkey: string): void {
 
 /** What this account mutes, as this device knows it: the relays' list with this device's changes. */
 function shown(pubkey: string): string[] {
-  return tagValues(withListChanges(loadBase(pubkey)?.tags ?? [], loadChanges(pubkey)), "p");
+  return tagValues(withListChanges(loadBase(pubkey)?.tags ?? [], withOldAdded(loadChanges(pubkey))), "p");
 }
 
 function loadKeywords(): string[] {
@@ -120,6 +125,8 @@ interface MuteState {
 const FAILED = "publish:mutes";
 const NO_KEY = "Couldn't publish your mute list: you are not signed in with a key that can sign.";
 
+/** Accounts for which every relay asked answered, in this session, that there is no list, until one is read or published: with storage full, nothing else here knows of that one. */
+const saidNone = new Set<string>();
 // How many changes each account has made in this session. A publish clears
 // the record only if none was made while it was on its way.
 const revisions = new Map<string, number>();
@@ -153,9 +160,25 @@ function inTurn(round: () => Promise<void>): Promise<void> {
  */
 function settleBase(pubkey: string, read: ListResult): ListSnapshot | null {
   const base = loadBase(pubkey);
-  if (read.status === "found" && (!base || read.list.createdAt >= base.createdAt)) { saveBase(pubkey, read.list); return read.list; }
-  if (read.status === "none" && !base) { const first = { tags: [], content: "", createdAt: 0 }; saveBase(pubkey, first); return first; }
-  return base;
+  if (read.status === "found") saidNone.delete(pubkey);
+  if (read.status === "found" && (!base || read.list.createdAt >= base.createdAt)) { saveBase(pubkey, read.list); listReturned("mutes", pubkey); return read.list; }
+  if (read.status === "none") {
+    saidNone.add(pubkey);
+    if (!base) saveBase(pubkey, emptyList());
+  }
+  return base ?? (saidNone.has(pubkey) ? emptyList() : null);
+}
+
+/** Offer the review of what was saved. The change stays on record, and goes out after it. */
+function askWhose(pubkey: string, read: ListResult): void {
+  if (savedAsReadOnly(pubkey)) return; // it publishes nothing
+  askAboutList(savedListQuestion("mutes", pubkey, read, kept(pubkey), (list) => {
+    const people = tagValues(list.tags, "p");
+    return { people, holds: whatItHolds(list, ["p"], [[people.length, "person", "people"]]) };
+  }, () => {
+    show(setState, pubkey);
+    void inTurn(() => reconcile(pubkey, "retry"));
+  }), checkFirst("mute list"), FAILED);
 }
 
 /** `set` for the store, held here so `reconcile` can be called from a toast's action. */
@@ -181,15 +204,24 @@ async function reconcile(pubkey: string, why: "start" | "change" | "retry"): Pro
 
   const known = settleBase(pubkey, read);
   show(setState, pubkey);
-  if (!known) {
-    // Could not tell what the relays hold, and nothing was read before:
-    // nothing is published over a list that may well be there.
+  const standing = standingOf(read, known);
+  const old = known && standing === "usable" ? oldEntries(loadChanges(pubkey), known.tags) : [];
+  if (known && (standing === "ask" || old.length > 0)) {
+    if (why !== "start" || (hasChanges(loadChanges(pubkey)) && !askedAlready("mutes", pubkey))) askWhose(pubkey, read);
+    return;
+  }
+  if (!known || standing === "unread") {
+    // Could not tell what the relays hold, and there is no list to build on:
+    // nothing is published over one that may well be there.
     if (why !== "start") sayNotPublished(pubkey, "Couldn't publish your mute list: the list on your relays could not be read. The change is kept on this device, and Vega will try again when it next starts.");
     return;
   }
   const base = known;
 
-  const changes = loadChanges(pubkey);
+  const recorded = loadChanges(pubkey);
+  const changes = withoutOld(recorded);
+  // Old entries that are on the list by now need no review.
+  if (oldEntries(recorded, []).length > 0) saveChanges(pubkey, changes);
   if (!hasChanges(changes)) return;
   const unmutes = Object.values(changes).some((c) => c.remove.length > 0);
   const revision = revisions.get(pubkey) ?? 0;
@@ -207,6 +239,7 @@ async function reconcile(pubkey: string, why: "start" | "change" | "retry"): Pro
     // Out. The record is cleared unless a change was made meanwhile; the
     // published list is the new base either way.
     if ((revisions.get(pubkey) ?? 0) === revision) saveChanges(pubkey, noChanges());
+    saidNone.delete(pubkey);
     saveBase(pubkey, { tags, content: base.content, createdAt: published });
     show(setState, pubkey);
     toasts.removeByKey(FAILED);

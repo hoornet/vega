@@ -14,10 +14,40 @@
 //
 // Nothing here touches the network; `storedKeys` reads localStorage.
 
-import type { ContactListSnapshot } from "./contacts";
+import type { ContactListResult, ContactListSnapshot } from "./contacts";
 
 /** The parts of a list event that matter for editing it; the shape the contact list uses. */
 export type ListSnapshot = ContactListSnapshot;
+
+/**
+ * A saved list to be reviewed by its owner: one with something in it, dated
+ * zero (`cacheVersion.ts`). An empty one dated zero starts a new list.
+ */
+export function isUnconfirmed(list: ListSnapshot | null): list is ListSnapshot {
+  return list !== null && list.createdAt === 0 && (list.tags.length > 0 || list.content !== "");
+}
+
+/** That list once its owner chose to use it. Dated one, so whatever a relay returns is still newer. */
+export const confirmedByOwner = (list: ListSnapshot): ListSnapshot => ({ ...list, createdAt: 1 });
+
+/** The start of a first list, once the relays have said that there is none. Good for this session (`parseStoredBase`). */
+export const emptyList = (): ListSnapshot => ({ tags: [], content: "", createdAt: 0 });
+
+/** The same by its owner's choice, or for a key made here: good until a relay returns a list. */
+export const startedEmpty = (): ListSnapshot => confirmedByOwner(emptyList());
+
+/**
+ * What `base` is good for after a read. "usable": build on it. "ask": the
+ * relays that answered have no list, so its owner is asked to review it.
+ * "unread": no relay answered; wait for a read that succeeds.
+ */
+export function standingOf(read: ContactListResult, base: ListSnapshot | null): "usable" | "ask" | "unread" {
+  if (read.status === "found" || !isUnconfirmed(base)) return "usable";
+  return read.status === "none" || read.partly ? "ask" : "unread";
+}
+
+/** Every relay of the user's own was connected, was asked and answered that it has no list. */
+export const surelyNone = (read: { status: string; down?: string[] }): boolean => read.status === "none" && !read.down;
 
 /** The entries of one tag kind, in list order, without duplicates. */
 export function tagValues(tags: string[][], name: string): string[] {
@@ -31,8 +61,13 @@ export function tagValues(tags: string[][], name: string): string[] {
   return out;
 }
 
-/** This device's say on a list, per tag kind: entries it added, entries it removed, not yet on the relays. */
-export type ListChanges = Record<string, { add: string[]; remove: string[] }>;
+/**
+ * This device's say on a list, per tag kind: entries it added, entries it removed, not yet on the relays.
+ * `old`: entries an earlier version kept as added, for the owner to review
+ * (`cacheVersion.ts`). They are shown, and count as no change until then. As
+ * short a name as `add`, so that moving them there fits a full storage.
+ */
+export type ListChanges = Record<string, { add: string[]; remove: string[]; old?: string[] }>;
 
 export function noChanges(): ListChanges {
   return {};
@@ -48,7 +83,36 @@ export function recordChange(changes: ListChanges, tag: string, change: { add: s
   const next = "add" in change
     ? { add: prev.add.includes(change.add) ? prev.add : [...prev.add, change.add], remove: prev.remove.filter((v) => v !== change.add) }
     : { add: prev.add.filter((v) => v !== change.remove), remove: prev.remove.includes(change.remove) ? prev.remove : [...prev.remove, change.remove] };
-  return { ...changes, [tag]: next };
+  // Added or removed by hand, it needs no review.
+  const value = "add" in change ? change.add : change.remove;
+  const old = (prev.old ?? []).filter((v) => v !== value);
+  return { ...changes, [tag]: old.length > 0 ? { ...next, old } : next };
+}
+
+/** The entries of `changes` still to be reviewed, as tags, without those that are in `base`. */
+export function oldEntries(changes: ListChanges, base: string[][]): string[][] {
+  return Object.entries(changes).flatMap(([name, { old = [] }]) => {
+    const have = new Set(tagValues(base, name));
+    return old.filter((v) => !have.has(v)).map((v) => [name, v]);
+  });
+}
+
+/** `changes` with only those of them left to review that are in `asked`. */
+export function onlyOld(changes: ListChanges, asked: string[][]): ListChanges {
+  const keep = new Set(asked.map(([name, value]) => `${name}:${value}`));
+  return Object.fromEntries(Object.entries(changes).map(([name, { add, remove, old = [] }]) =>
+    [name, { add, remove, old: old.filter((v) => keep.has(`${name}:${v}`)) }]));
+}
+
+/** `changes` with those entries counted as added: to show them, and once their owner said so. */
+export function withOldAdded(changes: ListChanges): ListChanges {
+  return Object.fromEntries(Object.entries(changes).map(([name, { add, remove, old = [] }]) =>
+    [name, { add: [...old, ...add.filter((v) => !old.includes(v))], remove }]));
+}
+
+/** `changes` without them. */
+export function withoutOld(changes: ListChanges): ListChanges {
+  return Object.fromEntries(Object.entries(changes).map(([name, { add, remove }]) => [name, { add, remove }]));
 }
 
 /**
@@ -154,9 +218,10 @@ export function parseStoredChanges(raw: string | null): ListChanges {
     const out: ListChanges = {};
     for (const [name, c] of Object.entries(v as Record<string, unknown>)) {
       if (typeof c !== "object" || c === null) continue;
-      const { add, remove } = c as Record<string, unknown>;
+      const { add, remove, old } = c as Record<string, unknown>;
       const strings = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === "string") : []);
       out[name] = { add: strings(add), remove: strings(remove) };
+      if (strings(old).length > 0) out[name].old = strings(old);
     }
     return out;
   } catch {

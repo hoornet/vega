@@ -8,6 +8,7 @@ import { useWoTStore } from "../../stores/wot";
 import { fetchFollowFeed, getNDK, ensureConnected } from "../../lib/nostr";
 import { diagWrapFetch, logDiag } from "../../lib/feedDiagnostics";
 import { matchesScriptFilter, FILTER_SCRIPTS } from "../../lib/language";
+import { rowHeight } from "../../lib/rowHeight";
 import { estimateNoteHeight } from "../../lib/feedEstimate";
 import { NoteCard } from "./NoteCard";
 import { ArticleCard } from "../article/ArticleCard";
@@ -240,7 +241,8 @@ export function Feed() {
     // now sits at that index → cards overlap or leave gaps. Stable id keys pin
     // each measurement to its own note.
     getItemKey: (index) => filteredNotes[index]?.id ?? index,
-    // Default measureElement (real getBoundingClientRect + ResizeObserver).
+    // The default measureElement (real getBoundingClientRect + ResizeObserver),
+    // except while the feed is hidden: see rowHeight.
     // A previous custom measureElement reused cached sizes on backward scroll
     // to dodge upward-scroll flicker (TanStack/virtual#659) — but for rows not
     // yet measured (e.g. notes revealed by toggling the WoT filter) the
@@ -248,6 +250,7 @@ export function Feed() {
     // bigger than their recorded size and overlapped their neighbours. Media
     // now sits in fixed-aspect boxes, so row heights are stable and the
     // flicker workaround is no longer needed.
+    measureElement: (row, entry, list) => rowHeight(scrollRef.current, row, entry, list),
   });
 
   // Keyboard nav (j/k) moves focusedNoteIndex; virtualization unmounts off-screen

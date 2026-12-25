@@ -69,7 +69,7 @@ minisign -Vm Vega_X.Y.Z_amd64.deb -p vega.pub
 - **Language/script feed filter** — filter by writing system (Latin, CJK, Cyrillic, Arabic, Korean, etc.) via dropdown in feed header; uses Unicode detection + NIP-32 language tags
 - Compose notes, inline replies, **nested thread trees** with reply-to-any-note and multi-level back navigation
 - **Image upload** — paste from clipboard, drag-drop, or use the file picker
-- **Your own Blossom media servers** — add them in Settings → Account and your files go there; the list follows your account between apps (kind 10063), and a file your server did not take goes nowhere else unless you allow it. Without a server of your own, built-in services take the files
+- **Your own Blossom media servers** — add them in Settings → Account and your files go there; the list follows your account between apps (kind 10063), and a file your server did not take goes nowhere else unless you allow it. Without a server of your own, they go to nostr.build
 - **Image lightbox** — click any image to view full-screen; Escape to close, arrow keys to navigate multi-image posts
 - **Feed reply context** — replies show "↩ replying to @name"; click to jump to the parent thread or scroll to it in the current thread
 - Reactions (NIP-25) with live network counts
@@ -190,7 +190,7 @@ minisign -Vm Vega_X.Y.Z_amd64.deb -p vega.pub
 | [NIP-51](https://github.com/nostr-protocol/nips/blob/master/51.md) | Lists | Partial (bookmarks, mute list, podcast list) |
 | [NIP-57](https://github.com/nostr-protocol/nips/blob/master/57.md) | Zaps | Full |
 | [NIP-65](https://github.com/nostr-protocol/nips/blob/master/65.md) | Relay list metadata | Full (outbox model) |
-| [NIP-98](https://github.com/nostr-protocol/nips/blob/master/98.md) | HTTP Auth | Full (image uploads to the built-in services) |
+| [NIP-98](https://github.com/nostr-protocol/nips/blob/master/98.md) | HTTP Auth | Full (uploads to the built-in service, nostr.build) |
 | [Blossom](https://github.com/hzrd149/blossom) | Media servers (BUD-02, 03, 11) | Uploads to your own servers |
 
 ## Stack

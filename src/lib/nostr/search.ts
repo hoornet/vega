@@ -1,6 +1,6 @@
 import NDK, { NDKEvent, NDKFilter, NDKKind, NDKSubscriptionCacheUsage, NDKUser } from "@nostr-dev-kit/ndk";
 import { type ParsedSearch, matchesHasFilter } from "../search";
-import { getNDK, fetchWithTimeout, withTimeout, FEED_TIMEOUT } from "./core";
+import { getNDK, fetchWithTimeout, withTimeout, normalizeRelayUrl, FEED_TIMEOUT } from "./core";
 import { recordFetchOutcome } from "./fetchTotals";
 import { debug } from "../debug";
 import { guardIncomingEvents } from "./authentic";
@@ -29,20 +29,46 @@ async function getSearchNDKFor(relay: string): Promise<NDK> {
 
 const EMPTY_SET = new Set<NDKEvent>();
 
-/** Fetch events from all search relays independently, merge results. */
+/** How long a search relay still has to come up once another one has answered, at least. */
+const CONNECT_GRACE = 1000;
+
+const isUp = (relay: string): boolean =>
+  Array.from(searchNDKs.get(relay)?.pool?.relays?.values() ?? []).some((r) => r.connected && normalizeRelayUrl(r.url) === relay);
+
+/**
+ * Fetch events from all search relays independently, merge results.
+ *
+ * A relay that is down is not waited for once another has answered: it took
+ * the whole limit, thirteen seconds for the first search and eight for each
+ * one after. It gets as long again as that answer took, because over Tor one
+ * that works may still be connecting. A relay that is up and slow keeps its
+ * time: it may hold the results the quick one does not have.
+ */
 async function searchFetch(filter: NDKFilter, timeoutMs = FEED_TIMEOUT): Promise<Set<NDKEvent>> {
+  const started = Date.now();
+  let someoneAnswered: () => void = () => {};
+  const firstAnswer = new Promise<void>((resolve) => { someoneAnswered = resolve; });
   // null: this relay did not finish in time, or could not be asked at all.
-  const perRelay = SEARCH_RELAYS.map(async (relay): Promise<Set<NDKEvent> | null> => {
+  const ask = async (relay: string): Promise<Set<NDKEvent> | null> => {
     try {
       const ndk = await getSearchNDKFor(relay);
-      return await withTimeout<Set<NDKEvent> | null>(
+      const found = await withTimeout<Set<NDKEvent> | null>(
         ndk.fetchEvents(filter, { cacheUsage: NDKSubscriptionCacheUsage.ONLY_RELAY, groupable: false }),
         timeoutMs,
         null,
       );
+      if (found) someoneAnswered();
+      return found;
     } catch {
       return null;
     }
+  };
+  const perRelay = SEARCH_RELAYS.map((relay) => {
+    const asked = ask(relay);
+    const unlessDown = firstAnswer
+      .then(() => new Promise((resolve) => setTimeout(resolve, Math.max(CONNECT_GRACE, Date.now() - started))))
+      .then(() => (isUp(relay) ? asked : null));
+    return Promise.race([asked, unlessDown]);
   });
   const results = await Promise.all(perRelay);
   // One search relay that finished is an answer, even an empty one. None

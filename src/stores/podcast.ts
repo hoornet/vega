@@ -5,9 +5,12 @@ import { getNDK } from "../lib/nostr/core";
 import { debug } from "../lib/debug";
 import { useToastStore } from "./toast";
 import { forThisAccount } from "../lib/toastActions";
+import { askAboutList, askedAlready, checkFirst, countOf, listReturned } from "./listQuestion";
 import { stillAccount } from "../lib/currentAccount";
+import { savedAsReadOnly, surelyNone } from "../lib/lists";
 import { explainPublishError } from "../lib/publishErrors";
 import { withinTime } from "../lib/timeLimit";
+import { clipText } from "../lib/utils";
 import { stopStreaming } from "../lib/podcast/v4v";
 import { useV4VStore } from "./v4v";
 
@@ -108,12 +111,58 @@ function loadUnpublished(pubkey: string): string[] {
   }
 }
 
+// Podcast subscriptions have no timestamp, so their review status is kept
+// apart: the feed addresses of the saved shows still to be reviewed (listed by
+// `lib/cacheVersion.ts`; the other lists have `isUnconfirmed` in `lib/lists.ts`).
+const reviewKey = (pubkey: string) => `wrystr_podcast_unconfirmed:${pubkey}`;
+/** Whether `lib/cacheVersion.ts` has been through the podcast lists. Read here: importing it would run it. */
+const listedForReview = (): boolean => Number(localStorage.getItem("wrystr_cache_version")) >= 3;
+
+/** Shows added or removed by hand in this session, as "<account> <feed>": with storage nearly full, the note of it may not have fitted. */
+const byHand = new Set<string>();
+
+function toReview(pubkey: string): Set<string> {
+  return new Set([...storedToReview(pubkey)].filter((url) => !byHand.has(`${pubkey} ${url}`)));
+}
+
+function storedToReview(pubkey: string): Set<string> {
+  const everyShow = () => new Set(loadSubscriptions(pubkey).map((show) => show.feedUrl));
+  const raw = localStorage.getItem(reviewKey(pubkey));
+  if (raw === null) return listedForReview() ? new Set() : everyShow();
+  try {
+    const urls: unknown = JSON.parse(raw);
+    if (Array.isArray(urls) && urls.every((url): url is string => typeof url === "string")) return new Set(urls);
+  } catch { /* not a list: as below */ }
+  return everyShow();
+}
+
+function saveToReview(pubkey: string, urls: Set<string>): void {
+  // Before the lists have been gone through, "none" has to be said.
+  if (urls.size === 0 && listedForReview()) { localStorage.removeItem(reviewKey(pubkey)); return; }
+  try { localStorage.setItem(reviewKey(pubkey), JSON.stringify([...urls])); } catch { /* storage full: still to be reviewed, which holds up nothing else */ }
+}
+
+/**
+ * The review of `waiting` is over, for all but `still`. What an earlier
+ * version noted about the others goes too: it is no change made since.
+ */
+function endReview(pubkey: string, waiting: Set<string>, still: PodcastShow[] = []): void {
+  const left = new Set(still.map((show) => show.feedUrl));
+  const changed = loadUnpublished(pubkey).filter((url) => !waiting.has(url) || left.has(url));
+  if (changed.length > 0) localStorage.setItem(unpublishedKey(pubkey), JSON.stringify(changed));
+  else localStorage.removeItem(unpublishedKey(pubkey));
+  saveToReview(pubkey, left);
+}
+
 // How many changes each account has made in this session. A publish clears
 // the record only if none was made while it was on its way.
 const revisions = new Map<string, number>();
 
-/** Put a show on record as changed here. */
+/** Put a show on record as changed here. Added or removed by hand, it needs no review. */
 function noteChange(pubkey: string, feedUrl: string) {
+  const waiting = toReview(pubkey);
+  byHand.add(`${pubkey} ${feedUrl}`);
+  if (waiting.delete(feedUrl)) saveToReview(pubkey, waiting);
   const changed = loadUnpublished(pubkey);
   if (!changed.includes(feedUrl)) changed.push(feedUrl);
   localStorage.setItem(unpublishedKey(pubkey), JSON.stringify(changed));
@@ -235,31 +284,39 @@ async function reconcile(pubkey: string, why: "start" | "change" | "retry"): Pro
   const result = read.status === "found" ? read : null;
 
   const local = usePodcastStore.getState().subscriptions;
-  const changedHere = loadUnpublished(pubkey);
+  const waiting = toReview(pubkey);
+  const recorded = loadUnpublished(pubkey);
+  const changedHere = recorded.filter((url) => !waiting.has(url));
+  // The saved shows still to be reviewed. When the relays have a list, only
+  // those it lacks and an earlier version noted as added here: they may be
+  // nowhere else. The list speaks for the rest.
+  const onRelays = new Set(result?.shows.map((show) => show.feedUrl));
+  const saved = local.filter(({ feedUrl }) => waiting.has(feedUrl) && (!result || (recorded.includes(feedUrl) && !onRelays.has(feedUrl))));
 
-  // Shows changed here that no relay knows of yet: this device decides for
-  // those, the relays for the rest, so that a show added or removed on
-  // another device meanwhile is kept as that device left it. Then published,
-  // if there is a key.
+  // Cloud wins. The relays' list is the list, empty or not: an empty one is a
+  // list someone emptied, and was taken for no list at all, so this device
+  // published its own copy back. For the shows changed here that no relay
+  // knows of yet this device decides, so that one added or removed on another
+  // device meanwhile is kept as that device left it.
+  const shows = result ? [...withChanges(result.shows, local, changedHere), ...saved] : local;
+  if (result) {
+    keep(pubkey, shows); // before the review ends: with no room for it, the review goes on
+    if (waiting.size > 0) endReview(pubkey, waiting, saved);
+    listReturned("podcasts", pubkey);
+  }
+  if (saved.length > 0) {
+    if (why !== "start" || (changedHere.length > 0 && !askedAlready("podcasts", pubkey))) askWhose(pubkey, saved, read);
+    return;
+  }
+
   if (changedHere.length > 0) {
-    const merged = result ? withChanges(result.shows, local, changedHere) : local;
-    saveSubscriptions(pubkey, merged);
-    usePodcastStore.setState({ subscriptions: merged });
-    if (getNDK().signer) await publishSubscriptions(pubkey, merged, why === "retry");
+    if (getNDK().signer) await publishSubscriptions(pubkey, shows, why === "retry");
     // No key at all (read-only, or a signer that did not come back). Asked
     // for by hand, that is said, as it is for a key that is not this account's.
     else if (why === "retry") sayNotPublished(pubkey, NO_KEY);
     return;
   }
-
-  // Steady state: cloud wins. The relays' list is the list, empty or not: an
-  // empty one is a list someone emptied, and was taken for no list at all,
-  // so this device published its own copy back.
-  if (result) {
-    saveSubscriptions(pubkey, result.shows);
-    usePodcastStore.setState({ subscriptions: result.shows });
-    return;
-  }
+  if (result) return;
 
   // The relays answered, and there is no list: this device's is the first.
   // Its shows go on record as changed here, so that this publish failing is
@@ -268,6 +325,49 @@ async function reconcile(pubkey: string, why: "start" | "change" | "retry"): Pro
     for (const show of local) noteChange(pubkey, show.feedUrl);
     await publishSubscriptions(pubkey, local, false);
   }
+}
+
+/** Keep this list as the account's, and show it. */
+function keep(pubkey: string, shows: PodcastShow[]): void {
+  saveSubscriptions(pubkey, shows);
+  usePodcastStore.setState({ subscriptions: shows });
+}
+
+/** A title as one line of plain text, in one direction. */
+const plainTitle = (title: string): string => clipText(title.replace(/[\p{Cc}\p{Bidi_Control}]+/gu, " ").trim(), 60);
+
+/** Offer the review of the saved shows; see the mute store's `askWhose`. */
+function askWhose(pubkey: string, kept: PodcastShow[], read: PodcastListResult): void {
+  if (savedAsReadOnly(pubkey)) return;
+  const additions = read.status === "found";
+  const publish = () => void inTurn(() => reconcile(pubkey, "retry"));
+  askAboutList({
+    list: "podcasts", account: pubkey, additions,
+    mayStartEmpty: additions || surelyNone(read), silent: read.status === "none" ? read.down : undefined,
+    holds: countOf(kept.length, "podcast", "podcasts"),
+    // Two feeds can have the same title; the address tells them apart.
+    lines: kept.map((show) => {
+      const address = show.feedUrl.replace(/^https:\/\//, "");
+      const text = plainTitle(show.title ?? "");
+      return text ? { text, address } : { text: address };
+    }),
+    notNow: "your change is kept on this computer and is not published yet.",
+    stands: () => toReview(pubkey).size > 0 && usePodcastStore.getState().activePubkey === pubkey,
+    use: () => {
+      // Those an earlier version had not published go out as changes made here, beside whatever list the relays have by then.
+      const waiting = toReview(pubkey);
+      const noted = loadUnpublished(pubkey).filter((url) => waiting.has(url));
+      endReview(pubkey, waiting);
+      for (const url of noted) noteChange(pubkey, url);
+      publish();
+    },
+    startEmpty: () => {
+      const waiting = toReview(pubkey);
+      keep(pubkey, usePodcastStore.getState().subscriptions.filter(({ feedUrl }) => !waiting.has(feedUrl)));
+      endReview(pubkey, waiting);
+      publish();
+    },
+  }, checkFirst("podcast subscriptions"), FAILED);
 }
 
 // A change goes out a moment after the last one, so that several made in a
@@ -501,6 +601,8 @@ export const usePodcastStore = create<PodcastState>((set, get) => ({
   forgetAccount: (pubkey) => {
     localStorage.removeItem(subsKey(pubkey));
     localStorage.removeItem(unpublishedKey(pubkey));
+    localStorage.removeItem(reviewKey(pubkey));
     revisions.delete(pubkey);
+    for (const show of byHand) if (show.startsWith(`${pubkey} `)) byHand.delete(show);
   },
 }));

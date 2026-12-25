@@ -22,17 +22,30 @@
 // profile, or the account's own follow list, which the next Follow click then
 // republished under the user's own key.
 //
-// So: every relay's events are always checked (`shouldValidateEvent` below),
-// and an event whose id is not the hash of what it says is dropped before NDK
-// looks at it (`guardIncomingEvents`), which makes NDK's record sound: the
-// same id can then only mean the same author, time, kind, tags and content.
+// So Vega checks every event a relay sends itself, before NDK sees it
+// (`guardIncomingEvents`): the id must be the hash of what the event says, and
+// the signature must be good, checked with nostr-tools. NDK does not check
+// those events again (`shouldValidateEvent` below), so its record decides
+// nothing for them. An NDK instance not built that way checks every event.
 
 import NDK, { NDKEvent, NDKRelay, type NostrEvent } from "@nostr-dev-kit/ndk";
+import { verifyEvent, type Event as SignedEvent } from "nostr-tools/pure";
 import { debug } from "../debug";
 
-// NDK decides per relay, per event, whether to check the signature. Always.
-NDKRelay.prototype.shouldValidateEvent = function shouldValidateEvent(): boolean {
-  return true;
+/** NDK instances whose relays' events Vega checks itself, before NDK sees them. */
+const guarded = new WeakSet<NDK>();
+
+/** The NDK instance a relay belongs to. NDK keeps it on the relay's connection. */
+function instanceOf(relay: NDKRelay): NDK | undefined {
+  return (relay as unknown as { connectivity?: { ndk?: NDK } }).connectivity?.ndk;
+}
+
+// NDK decides per relay, per event, whether to check the signature. For a
+// guarded instance the answer is no: Vega has checked it already. For any
+// other instance it is always yes, never NDK's sampling.
+NDKRelay.prototype.shouldValidateEvent = function shouldValidateEvent(this: NDKRelay): boolean {
+  const ndk = instanceOf(this);
+  return !(ndk && guarded.has(ndk));
 };
 
 const HEX_64 = /^[0-9a-f]{64}$/;
@@ -42,8 +55,7 @@ const HEX_128 = /^[0-9a-f]{128}$/;
  * Whether an event is what its id says: the right shape, and an id that is
  * the hash of its author, time, kind, tags and content.
  *
- * Not the signature: NDK checks that, once per id, and this is what makes
- * "once per id" safe.
+ * Not the signature: `isSignedByItsAuthor` adds that.
  */
 export function hasItsOwnId(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
@@ -59,6 +71,31 @@ export function hasItsOwnId(raw: unknown): boolean {
 }
 
 /**
+ * Events already found good, by id and signature. The id is checked against
+ * the event's hash before this is asked, so a hit means these very bytes were
+ * checked. Only successes are kept: a failure must never stand in for a check.
+ */
+const checked = new Set<string>();
+const CHECKED_LIMIT = 4096;
+
+/**
+ * Whether an event is what its id says and its author really signed it.
+ *
+ * The signature is checked with nostr-tools, which hashes the event itself.
+ * The same event from a second relay costs a hash and a lookup.
+ */
+export function isSignedByItsAuthor(raw: unknown): boolean {
+  if (!hasItsOwnId(raw)) return false;
+  const { id, pubkey, created_at, kind, tags, content, sig } = raw as NostrEvent;
+  const key = `${id}${sig}`;
+  if (checked.has(key)) return true;
+  if (!verifyEvent({ id, pubkey, created_at, kind, tags, content, sig } as SignedEvent)) return false;
+  checked.add(key);
+  if (checked.size > CHECKED_LIMIT) checked.delete(checked.values().next().value as string);
+  return true;
+}
+
+/**
  * Put the check in front of an NDK instance, and return the instance.
  *
  * `dispatchEvent` is the one place in NDK where an event from a relay is
@@ -71,18 +108,16 @@ export function hasItsOwnId(raw: unknown): boolean {
  * sources for one that does not.
  */
 export function guardIncomingEvents<T extends NDK>(ndk: T): T {
-  // Verification has to stay synchronous. With NDK's worker (`asyncSigVerification`)
-  // an event is handed to its subscription before the signature is known, and a
-  // bad one only raises `event:invalid-sig` afterwards, which nothing listens for.
-  // The id check above does not cover that: a correct id over a forged signature
-  // would get through. Moving verification off the main thread means handling
-  // that event, not just flipping the option.
+  // Verification stays synchronous and in front of NDK. With NDK's worker
+  // (`asyncSigVerification`) NDK would hand an event on before its signature
+  // is known; such an instance is refused rather than half guarded.
   if (ndk.asyncSigVerification) throw new Error("Signature verification must be synchronous: see authentic.ts");
+  guarded.add(ndk);
   const manager = ndk.subManager;
   const dispatch = manager.dispatchEvent.bind(manager);
   manager.dispatchEvent = (event, relay, optimisticPublish = false) => {
-    if (!optimisticPublish && !hasItsOwnId(event)) {
-      debug.warn(`[Vega] Dropped an event whose id is not its own, from ${relay?.url ?? "an unknown relay"}`);
+    if (!optimisticPublish && !isSignedByItsAuthor(event)) {
+      debug.warn(`[Vega] Dropped an event its author did not sign, from ${relay?.url ?? "an unknown relay"}`);
       return;
     }
     dispatch(event, relay, optimisticPublish);

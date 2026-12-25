@@ -6,7 +6,7 @@ import {
   contactPubkeys,
   newerContactList,
   nextContactTags,
-  parseStoredContactList,
+  parseStoredBase,
   type ContactListResult,
   type ContactListSnapshot,
 } from "../lib/contacts";
@@ -33,6 +33,8 @@ import { useFeedStore } from "./feed";
 import { usePodcastStore } from "./podcast";
 import { useBackupStore } from "./backup";
 import { useMediaServersStore } from "./mediaServers";
+import { askAboutList, forgetAsked, listReturned, useListQuestionStore, whatItHolds } from "./listQuestion";
+import { confirmedByOwner, isUnconfirmed, standingOf, startedEmpty, surelyNone } from "../lib/lists";
 import { endFirstRun } from "./firstRun";
 import { startNotificationPoller, stopNotificationPoller } from "../lib/notificationPoller";
 import { dbLoadProfile } from "../lib/db";
@@ -261,7 +263,7 @@ const CONTACT_LIST_CACHE_PREFIX = "wrystr_contact_list_";
 
 function loadCachedContactList(pubkey: string): ContactListSnapshot | null {
   try {
-    return parseStoredContactList(localStorage.getItem(CONTACT_LIST_CACHE_PREFIX + pubkey));
+    return parseStoredBase(localStorage.getItem(CONTACT_LIST_CACHE_PREFIX + pubkey));
   } catch {
     return null;
   }
@@ -291,6 +293,35 @@ function clearProfileRetry(): void {
 function clearFollowsRetry(): void {
   if (_followsRetryTimer) clearTimeout(_followsRetryTimer);
   _followsRetryTimer = null;
+}
+
+/**
+ * Offer the review of the saved follow list after a follow or unfollow. The
+ * list on screen is put back, and the change is made again after the answer.
+ */
+function askWhoseFollows(me: string, base: ContactListSnapshot, change: { add: string } | { remove: string }, read: ContactListResult): void {
+  const people = contactPubkeys(base.tags);
+  const again = () => {
+    void changeFollow(change).then((outcome) => {
+      if (outcome === "done" && useUserStore.getState().pubkey === me) useToastStore.getState().addToast("Follow list updated.", "success");
+    });
+  };
+  askAboutList({
+    list: "follows", account: me, mayStartEmpty: surelyNone(read), silent: read.status === "none" ? read.down : undefined, people,
+    holds: whatItHolds(base, ["p"], [[people.length, "person", "people"]]),
+    notNow: "nothing is changed or published.",
+    stands: () => _contactBase?.pubkey === me && isUnconfirmed(_contactBase.list),
+    use: () => {
+      const list = confirmedByOwner(base);
+      _contactBase = { pubkey: me, list };
+      saveCachedContactList(me, list);
+      again();
+    },
+    startEmpty: () => {
+      useUserStore.getState().adoptEmptyContactList(me);
+      again();
+    },
+  }, "Nothing was changed: Vega needs you to check your follow list first.", "publish:follows");
 }
 
 /** Forget everything about the previous account's contact list. */
@@ -1092,8 +1123,8 @@ export const useUserStore = create<UserState>((set, get) => ({
   adoptEmptyContactList: (pubkey) => {
     if (get().pubkey !== pubkey) return;
     clearFollowsRetry();
-    // Dated at zero: anything a relay ever returns for this key is newer than it.
-    const list: ContactListSnapshot = { tags: [], content: "", createdAt: 0 };
+    // Anything a relay ever returns for this key is newer than it.
+    const list = startedEmpty();
     _followsOwner = pubkey;
     _followsRetryCount = 0;
     _contactBase = { pubkey, list };
@@ -1122,6 +1153,7 @@ export const useUserStore = create<UserState>((set, get) => ({
       const newest = newerContactList(known, list)!;
       _contactBase = { pubkey, list: newest };
       saveCachedContactList(pubkey, newest);
+      listReturned("follows", pubkey);
       set({ follows: contactPubkeys(newest.tags), followsStatus: "loaded" });
     };
 
@@ -1173,6 +1205,8 @@ useUserStore.subscribe((state, previous) => {
   if (state.pubkey === previous.pubkey) return;
   setCurrentAccount(state.pubkey);
   useToastStore.getState().dropAccountToasts();
+  useListQuestionStore.getState().close();
+  forgetAsked(); // the toast that said it went with the others
   useMediaServersStore.getState().accountChanged(state.pubkey);
 });
 
@@ -1209,6 +1243,8 @@ function changeFollow(change: { add: string } | { remove: string }): Promise<Fol
   return run;
 }
 
+const NOT_LOADED = "Couldn't load your follow list, so nothing was changed. Check your relays and try again.";
+
 /**
  * Apply one follow or unfollow to the user's contact list and publish it.
  *
@@ -1238,8 +1274,8 @@ async function applyFollowChange(me: string, change: { add: string } | { remove:
 
   let result: ContactListResult;
   try {
-    // A list we already hold makes a slow relay tolerable, so wait less for it.
-    result = await fetchContactList(me, known ? { timeoutMs: 3000 } : {});
+    // A list we already hold makes a slow relay tolerable, so wait less for it. Not for one that is still to be reviewed.
+    result = await fetchContactList(me, known && !isUnconfirmed(known) ? { timeoutMs: 3000 } : {});
   } catch {
     result = { status: "unknown" };
   }
@@ -1251,15 +1287,19 @@ async function applyFollowChange(me: string, change: { add: string } | { remove:
 
   if (!base && !mayStartNewList) {
     set({ follows: [], followsStatus: "unknown" });
-    useToastStore.getState().addToast(
-      "Couldn't load your follow list, so nothing was changed. Check your relays and try again.",
-      "error",
-    );
+    useToastStore.getState().addToast(NOT_LOADED, "error");
     return "failed";
   }
 
-  // A first list is built from an empty one dated zero, as a new account's is
-  // (`adoptEmptyContactList`), so any list a relay turns up is newer.
+  const standing = standingOf(result, base);
+  if (base && standing !== "usable") {
+    set({ follows: contactPubkeys(base.tags), followsStatus: "loaded" });
+    if (standing === "ask") askWhoseFollows(me, base, change, result);
+    else useToastStore.getState().addToast(NOT_LOADED, "error");
+    return "failed";
+  }
+
+  // A first list is built from an empty one dated zero, so any list a relay turns up is newer.
   const from: ContactListSnapshot = base ?? { tags: [], content: "", createdAt: 0 };
   const tags = nextContactTags(from.tags, change);
   // Dated as the list will go out (after the one it was built from), until

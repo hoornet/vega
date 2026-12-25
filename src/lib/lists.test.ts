@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { tagValues, recordChange, withListChanges, hasChanges, noChanges, parseStoredChanges, listHeldByAnotherAccount } from "./lists";
+import { tagValues, recordChange, withListChanges, hasChanges, noChanges, oldEntries, parseStoredChanges, listHeldByAnotherAccount, withOldAdded, withoutOld } from "./lists";
 
 const base = [["p", "a"], ["p", "b"], ["t", "spam"], ["e", "note1"], ["word", "crypto"]];
 
@@ -46,6 +46,28 @@ describe("parseStoredChanges", () => {
     expect(parseStoredChanges("{")).toEqual({});
     expect(parseStoredChanges("[1]")).toEqual({});
     expect(parseStoredChanges(JSON.stringify({ p: { add: ["a", 1], remove: null }, e: "x" }))).toEqual({ p: { add: ["a"], remove: [] } });
+    expect(parseStoredChanges(JSON.stringify({ p: { old: ["a", 1] }, e: { old: [] } }))).toEqual({ p: { add: [], remove: [], old: ["a"] }, e: { add: [], remove: [] } });
+  });
+});
+
+describe("entries an earlier version kept as added", () => {
+  const changes = { p: { add: ["x", "c"], remove: ["b"], old: ["a", "c", "d"] }, e: { add: [], remove: [] } };
+
+  it("count as no change, and are told apart from what is on the list", () => {
+    expect(hasChanges({ p: { add: [], remove: [], old: ["a"] } })).toBe(false);
+    expect(oldEntries(changes, base)).toEqual([["p", "c"], ["p", "d"]]);
+    expect(oldEntries(changes, [["e", "d"]])).toHaveLength(3);
+  });
+
+  it("are added once their owner says so, first and once each, or let go of", () => {
+    expect(withOldAdded(changes)).toEqual({ p: { add: ["a", "c", "d", "x"], remove: ["b"] }, e: { add: [], remove: [] } });
+    expect(withoutOld(changes)).toEqual({ p: { add: ["x", "c"], remove: ["b"] }, e: { add: [], remove: [] } });
+  });
+
+  it("are no longer to be reviewed once added or removed by hand", () => {
+    expect(recordChange(changes, "p", { add: "a" }).p).toEqual({ add: ["x", "c", "a"], remove: ["b"], old: ["c", "d"] });
+    expect(recordChange(changes, "p", { remove: "d" }).p.old).toEqual(["a", "c"]);
+    expect(recordChange({ p: { add: [], remove: [], old: ["a"] } }, "p", { remove: "a" })).toEqual({ p: { add: [], remove: ["a"] } });
   });
 });
 

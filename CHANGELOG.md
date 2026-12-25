@@ -2,6 +2,70 @@
 
 > Note: entries for v0.12.10 through v0.13.1 live in the [GitHub Releases](https://github.com/hoornet/vega/releases) notes; this file resumes at v0.13.2. The release notes on GitHub are the richer record — this file is the summary.
 
+## v0.17.5 — Check your saved lists (2026-12-22)
+
+### Added
+- A review of saved lists. When an earlier version saved the follow list, the mutes, the bookmarks, the media servers or the podcast subscriptions, and the relays that answer have no such list, the saved one is shown and nothing is published from it until its owner chooses "Use this list" or "Start empty". No file is uploaded while the media servers wait, to the built-in service either. The review is offered after a change to the list or an attached file, at the start when a change made here is waiting for it (once per session, or switch to the account), and in Settings for the media servers. A list a relay returns replaces the saved one and ends the review. "Start empty" needs an answer from every relay of the account, and the dialog names those that were not connected. Read-only accounts get no message about it (86b7bcf).
+- Mutes, bookmarks and podcasts that an earlier version recorded as added here and had not published are kept and asked about too, with "Add them" and "Leave them out" when the relays have a list. Vega no longer publishes them by itself at the start (86b7bcf).
+
+### Changed
+- "The relays have no list" is remembered for one session, not across restarts. Until a relay has answered, a first list is not published, and no file goes to the built-in service unless the account allowed that in Settings (86b7bcf).
+- Notifications and messages asked of the relays, and notifications loaded from and pruned in `vega.db`, share one time window (38c8239).
+
+### Fixed
+- A zap or a message is announced once when two polls overlap, and a new follower once when two relays return different versions of their contact list (38c8239).
+- A relay at `ws://localhost:<port>` or `ws://127.0.0.1:<port>` in the relay list counts as the user's own when the follow, mute, bookmark and media server lists are read. It was taken for the built-in relay, so with no other relay connected Vega never concluded that there was no list yet: a first one could not be published, and no file was uploaded (86b7bcf).
+
+## v0.17.4 — Shorter waits when a relay is down (2026-12-22)
+
+### Changed
+- Vega checks the id and signature of incoming events itself, with nostr-tools, and NDK does not check them again. NIP-17 messages are opened by Vega's own `openGiftWrap`, with stricter checks (a7f1510, ca22f61).
+- At the first start of this version the caches in SQLite and localStorage are brought up to these checks. The app now loads from `bootstrap.tsx`, after the localStorage step (a7f1510).
+- The start, a reconnect and a reset go on once every relay is connected, or once the first one other than the built-in relay is and the others have had 1.2 seconds, or as long again as the first one took, within the limits there were. NDK's `connect()` waits for every relay in the list, so one that was down held up fresh posts in Global for 15 seconds and in Following for four. On slow connections the reads of account lists, the own profile, podcast subscriptions and a writer's articles give the other relays more time the same way; they had a fixed 1.2 seconds (#311).
+- A search relay that is down gets one second more once another has answered, or as long again as that answer took; it used to take the whole limit. One that is up keeps its time (#311).
+- With the built-in relay on, its catch-up waits in the background for up to 15 seconds for the whole relay list, across a reset, and does not run when no other relay is connected (#311, #321).
+- nostr.build is the only built-in upload service; files.sovbit.host and nostrimg.com are gone from the sequence. An upload with no media server of its own, or one allowed to fall back from them, stops with the reason when nostr.build fails (#310).
+
+### Fixed
+- Bunker login, the restore at startup and an account switch listen for the signer on the relays that connect within five seconds, and add the others afterwards, so one relay that is up is enough when the signer is on it. NDK sends `connect` only after its subscription's EOSE, which one relay alone never brought about. The same holds when the signer moves the connection to other relays. A subscription that comes up late no longer sends a `connect` for an attempt that has timed out (#319). Reported in #312.
+- A `bunker://` link that names no relay is refused at once with the reason; it waited out two connection attempts and said to check the connection (#320).
+- Back to the feed comes out on the note it left. On Linux (WebKitGTK) the rows of the hidden feed were measured as 0 high, which could move the list by several notes; hidden rows now keep their last height, or the estimate (#308).
+
+### Maintenance
+- nostr-tools is a direct dependency, pinned to 2.23.3, the version the lockfile already had (a7f1510).
+- Tauri 2.13.1, which takes `chrono` 0.4 (RUSTSEC-2026-0543, in no build) out of the lockfile (#297).
+
+## v0.17.3 — Your own media servers (2026-12-20)
+
+### Added
+- **Uploads to your own Blossom servers** (BUD-02; the account's kind 10063 list, BUD-03; BUD-11 upload tokens), in Settings → Account → Media uploads: Add server (an https address), Make first, Remove with Undo, and Ask again when the list could not be read. An address Vega cannot use is kept on the list and marked as skipped. Servers are tried in their order. Vega uses the built-in services when the list it knows is empty, or when "Use the built-in services if my servers fail" is on (per account, on this computer, off until turned on). If a listed server fails and the file goes elsewhere, a toast names the host it went to and why the listed servers did not take it. Vega checks that the SHA-256 in the server's answer matches the file, and uses the https address returned when it ends in the hash and an extension, or builds one on the chosen server. The list is published as the mute and bookmark lists are: built from the newest list the relays hold, and dated after it (#291). Requested in #250.
+- **The first bunker login sends Vega's name and website** (`{name, url}`, the fourth field of `connect`), so signers that show it can name Vega instead of "Unknown". Not on a reconnect, and not for a link without a secret (#290). Reported in #257.
+
+### Changed
+- Uploads (#291):
+  - The account is taken before the file picker opens, and the upload is signed only with that account's key (`signerFor`); it was signed with whatever key NDK held. The account is checked again before sending and before the address is added to the post.
+  - A declined signature stops the upload; Vega used to send the file to the built-in services unsigned. A signature that takes too long also stops further attempts, and so does a signer's answer with no signature (#296). Vega leaves the authorization out only for the built-in services, when nobody is signed in or there is no key in hand.
+  - The server list is read before the built-in services are used. With no relay answering, no list known here and no permission for the built-in services, a signed-in upload stops.
+  - Redirects are not followed (`maxRedirections: 0`), for the built-in services too.
+  - Each attempt has time limits (connecting, signing, and an answer within a minute plus the time the file takes at 25 KB a second); a JSON answer is read up to 64 KiB and 30 seconds. There were none.
+  - The address a built-in service returns must be https, with no spaces and nothing that ends a Markdown link; what followed a line break in one went into the note.
+  - Common failures are explained in Vega's words (`uploadProblem`); a service's own error can still appear inside them.
+  - A file name with brackets or a line break no longer breaks the article's Markdown image.
+- plugin-http's scope is `https://*:*`, HTTPS on any port; `https://**` allowed port 443 only (#291).
+- An enabled proxy address is checked, trimmed, on save and on every read (#293). Newly refused: port 0, a SOCKS5 host containing `%` or letters outside ASCII, control characters, and more than 2,048 bytes; also an `http://` address with no port or with `:80`, which the old Settings form already would not save. A saved one leaves an updated Vega making no outside connections (see Fixed). Save valid settings and restart Vega to apply them to every connection.
+- `SOCKS5://` is recognised in any letter case when the proxy is asked to look names up (`socks5h`) (#293).
+
+### Fixed
+- The follow list, relay list, mute list and bookmarks are signed with their account's key or not at all (`signerFor` and `signAs`, through `publishReplaceableList`, `publishContactList` and `publishRelayList`); they were signed with whatever key NDK held, which could be another account's, so one account's list could replace another's. A follow change made without the key is put back with a toast that says so. Follow, mute and bookmark lists are dated after the list they were built from, and the copy kept here carries the published date (#291, #293).
+- Before publishing a profile or a podcast list, Vega checks that the event has a signature and names the expected account as its author (#293).
+- Articles are signed as the account on screen, and refused with another account's key in hand (#293). An update goes out only as its writer: Edit records the writer in the draft (`ArticleDraft.author`), and `editRefusal` disables "Publish update" in the publish sheet, saying which account to use, and refuses in `publishArticle` before anything is signed. Edit returns to an existing draft when its writer and `d` tag match. A draft without a writer, from an earlier version, is taken only when its `d` tag and first publication date (`published_at`, else `created_at`) match the article's; otherwise Edit opens a separate draft, and such a draft cannot be published until Edit records its writer. When autosave recreates a missing edit draft, it keeps the article's `d` tag, publication date and writer; it made a new article's draft (#294).
+- Saved proxy settings that cannot be used (a damaged or unreadable `proxy.json`, a link to a file that is not there, or a proxy that is on with an address that is not valid) stop Vega from making outside connections: the webview is built with a proxy that leads nowhere; plugin-http, the update check and the assistant (except to a model on this computer) send nothing; and a lasting toast at startup says why and offers Open Settings, where the proxy shows as on with no address. A `proxy.json` that could not be parsed was read as off. The file is now written beside itself, flushed and renamed over (#293).
+- The compose box drops the height of the text just posted once it is empty (a layout effect, so the old height is never painted); while the focus stayed in the box it kept it until a click elsewhere or the next keystroke. The inline reply box drops it after a reply goes out; it never did. A post that fails keeps its text and height (#295).
+
+### Maintenance
+- zip 9.9.0 (GHSA-x8fh-wpvh-5g8w); only Windows builds contain it, through tauri-plugin-updater (#292).
+- New topic rules: media uploads and Blossom servers, and the network proxy (#291, #293).
+
 ## v0.17.2 — Streaming that keeps to your limits (2026-12-14)
 
 ### Added

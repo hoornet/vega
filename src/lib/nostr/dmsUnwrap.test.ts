@@ -4,15 +4,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  * A gift wrap that opens cleanly but isn't a NIP-17 chat message used to be
  * dropped in silence — the fetch worked, AUTH worked, decryption worked, and
  * Messages still showed nothing. Reported on #48 by someone testing with a bot
- * of their own. Own file because it needs `giftUnwrap` mocked at the NDK level.
+ * of their own. Own file because it needs the gift-wrap opener (`openGiftWrap`) mocked.
  */
 
 const addToast = vi.fn();
-const giftUnwrap = vi.fn();
+const openWrap = vi.fn();
 
-vi.mock("@nostr-dev-kit/ndk", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  giftUnwrap: (...args: unknown[]) => giftUnwrap(...args),
+vi.mock("./unwrap", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./unwrap")>()),
+  openGiftWrap: (...args: unknown[]) => openWrap(...args),
 }));
 vi.mock("./core", () => ({
   getNDK: () => ({ signer: {} }),
@@ -29,13 +29,13 @@ vi.mock("../../stores/toast", () => ({
   useToastStore: { getState: () => ({ addToast }) },
 }));
 
-import { unwrapGiftWraps, clearDecryptedDMCache } from "./dms";
+import { unwrapGiftWraps, clearDecryptedDMCache, inConversation } from "./dms";
 
 const wrap = (id: string) => ({ id }) as never;
 
 beforeEach(() => {
   addToast.mockClear();
-  giftUnwrap.mockReset();
+  openWrap.mockReset();
   // Module-level and deliberately long-lived in production; every test must
   // start from empty or it inherits the previous one's decrypted messages.
   clearDecryptedDMCache();
@@ -43,7 +43,7 @@ beforeEach(() => {
 
 describe("unwrapGiftWraps", () => {
   it("returns NIP-17 chat messages", async () => {
-    giftUnwrap.mockResolvedValue({ kind: 14, content: "hello" });
+    openWrap.mockResolvedValue({ kind: 14, content: "hello" });
     const out = await unwrapGiftWraps([wrap("a")]);
     expect(out).toHaveLength(1);
     expect(addToast).not.toHaveBeenCalled();
@@ -53,7 +53,7 @@ describe("unwrapGiftWraps", () => {
     // The bot case: wraps open fine, but hold a kind Vega does not render.
     // Naming the kind is the whole point — it tells the sender what to fix and
     // tells us whether Vega should learn to read it.
-    giftUnwrap
+    openWrap
       .mockResolvedValueOnce({ kind: 4 })
       .mockResolvedValueOnce({ kind: 1 })
       .mockResolvedValueOnce({ kind: 4 });
@@ -70,14 +70,14 @@ describe("unwrapGiftWraps", () => {
     // The poller re-runs this every 60s; the same unreadable wraps come back
     // every time. Deliberately module-level state, so this test depends on the
     // one above having already fired.
-    giftUnwrap.mockResolvedValue({ kind: 4 });
+    openWrap.mockResolvedValue({ kind: 4 });
     await unwrapGiftWraps([wrap("d")]);
     expect(addToast).not.toHaveBeenCalled();
   });
 
   it("stays quiet when at least one message did come through", async () => {
     // A single odd wrap alongside real messages is not worth interrupting for.
-    giftUnwrap
+    openWrap
       .mockResolvedValueOnce({ kind: 14, content: "hi" })
       .mockResolvedValueOnce({ kind: 4 });
     const out = await unwrapGiftWraps([wrap("a"), wrap("b")]);
@@ -88,9 +88,39 @@ describe("unwrapGiftWraps", () => {
   it("distinguishes an unreadable kind from a failed decryption", async () => {
     // Different causes, different fixes: one is the sender's, the other is a
     // missing signer permission.
-    giftUnwrap.mockRejectedValue(new Error("no permission"));
+    openWrap.mockRejectedValue(new Error("no permission"));
     await unwrapGiftWraps([wrap("a")]);
     expect(addToast.mock.calls[0][0]).toMatch(/couldn't decrypt/i);
+  });
+
+  // The decrypt toast is shown once per session, so each of these gets a
+  // fresh copy of the module: after an earlier test has shown it, "no toast"
+  // would pass whatever the code did.
+  async function freshModule() {
+    vi.resetModules();
+    const dms = await import("./dms");
+    const unwrap = await import("./unwrap");
+    return { unwrap: dms.unwrapGiftWraps, Invalid: unwrap.InvalidGiftWrap };
+  }
+
+  it("does not blame the signer for a wrap that opened but held no valid message", async () => {
+    // Asking the signer for more permissions cannot fix this one: it is
+    // dropped like any other event that fails its checks.
+    const { unwrap, Invalid } = await freshModule();
+    openWrap.mockRejectedValue(new Invalid("not valid"));
+    const out = await unwrap([wrap("a"), wrap("b")]);
+    expect(out).toHaveLength(0);
+    expect(addToast).not.toHaveBeenCalled();
+  });
+
+  it("still counts the wraps the signer could not decrypt beside invalid ones", async () => {
+    const { unwrap, Invalid } = await freshModule();
+    openWrap
+      .mockRejectedValueOnce(new Invalid("not valid"))
+      .mockRejectedValueOnce(new Error("no permission"));
+    await unwrap([wrap("a"), wrap("b")]);
+    expect(addToast).toHaveBeenCalledTimes(1);
+    expect(addToast.mock.calls[0][0]).toMatch(/couldn't decrypt 1 message\./i);
   });
 });
 
@@ -99,7 +129,7 @@ describe("unwrap concurrency", () => {
   function trackingUnwrap(delayMs = 5) {
     let inFlight = 0;
     let peak = 0;
-    giftUnwrap.mockImplementation(async () => {
+    openWrap.mockImplementation(async () => {
       inFlight++;
       peak = Math.max(peak, inFlight);
       await new Promise((r) => setTimeout(r, delayMs));
@@ -127,7 +157,7 @@ describe("unwrap concurrency", () => {
 
   it("preserves message order across batch boundaries", async () => {
     let n = 0;
-    giftUnwrap.mockImplementation(async () => {
+    openWrap.mockImplementation(async () => {
       const seq = n++;
       // Later items finish sooner, so anything relying on completion order
       // rather than input order will scramble.
@@ -142,7 +172,7 @@ describe("unwrap concurrency", () => {
 
   it("still counts failures when they happen alongside successes in a batch", async () => {
     let n = 0;
-    giftUnwrap.mockImplementation(async () => {
+    openWrap.mockImplementation(async () => {
       if (n++ % 2 === 0) throw new Error("nope");
       return { kind: 14 };
     });
@@ -158,34 +188,34 @@ describe("decrypted message cache", () => {
     // The second visit to Messages re-fetches the same wraps. With a remote
     // signer, re-opening them costs two RPC round-trips each for no new
     // information. See #61.
-    giftUnwrap.mockResolvedValue({ kind: 14, content: "hi" });
+    openWrap.mockResolvedValue({ kind: 14, content: "hi" });
     const wraps = [wrap("a"), wrap("b"), wrap("c")];
 
     const first = await unwrapGiftWraps(wraps);
-    expect(giftUnwrap).toHaveBeenCalledTimes(3);
+    expect(openWrap).toHaveBeenCalledTimes(3);
 
     const second = await unwrapGiftWraps(wraps);
-    expect(giftUnwrap).toHaveBeenCalledTimes(3); // unchanged
+    expect(openWrap).toHaveBeenCalledTimes(3); // unchanged
     expect(second).toEqual(first);
   });
 
   it("still opens wraps it has not seen before", async () => {
-    giftUnwrap.mockResolvedValue({ kind: 14 });
+    openWrap.mockResolvedValue({ kind: 14 });
     await unwrapGiftWraps([wrap("a")]);
-    giftUnwrap.mockClear();
+    openWrap.mockClear();
 
     const out = await unwrapGiftWraps([wrap("a"), wrap("b")]);
-    expect(giftUnwrap).toHaveBeenCalledTimes(1); // only the new one
+    expect(openWrap).toHaveBeenCalledTimes(1); // only the new one
     expect(out).toHaveLength(2);
   });
 
   it("does not cache a failure, so granting permission and retrying works", async () => {
     // A decrypt failure is usually a missing signer permission. Caching it
     // would make the retry-after-granting look broken.
-    giftUnwrap.mockRejectedValueOnce(new Error("no permission"));
+    openWrap.mockRejectedValueOnce(new Error("no permission"));
     await unwrapGiftWraps([wrap("a")]);
 
-    giftUnwrap.mockResolvedValue({ kind: 14, content: "now readable" });
+    openWrap.mockResolvedValue({ kind: 14, content: "now readable" });
     const out = await unwrapGiftWraps([wrap("a")]);
     expect(out).toHaveLength(1);
   });
@@ -194,13 +224,25 @@ describe("decrypted message cache", () => {
     // Keyed by wrap id, which says nothing about whose messages they are.
     // Without this, switching accounts would show the previous account's
     // decrypted messages to the new one.
-    giftUnwrap.mockResolvedValue({ kind: 14, content: "account A" });
+    openWrap.mockResolvedValue({ kind: 14, content: "account A" });
     await unwrapGiftWraps([wrap("a")]);
 
     clearDecryptedDMCache();
-    giftUnwrap.mockClear();
+    openWrap.mockClear();
 
     await unwrapGiftWraps([wrap("a")]);
-    expect(giftUnwrap).toHaveBeenCalledTimes(1); // decrypted again, as the new identity
+    expect(openWrap).toHaveBeenCalledTimes(1); // decrypted again, as the new identity
+  });
+});
+
+describe("inConversation", () => {
+  const me = "a".repeat(64), bob = "b".repeat(64), carol = "c".repeat(64);
+  it("holds Bob's messages and yours to Bob", () => {
+    expect(inConversation({ pubkey: bob, tags: [["p", me]] }, me, bob)).toBe(true);
+    expect(inConversation({ pubkey: me, tags: [["p", bob]] }, me, bob)).toBe(true);
+  });
+  it("holds nobody else's", () => {
+    expect(inConversation({ pubkey: carol, tags: [["p", bob]] }, me, bob)).toBe(false);
+    expect(inConversation({ pubkey: me, tags: [["p", carol]] }, me, bob)).toBe(false);
   });
 });

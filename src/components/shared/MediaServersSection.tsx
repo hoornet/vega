@@ -4,11 +4,9 @@ import { useMediaServersStore } from "../../stores/mediaServers";
 import { useToastStore } from "../../stores/toast";
 import { forThisAccount } from "../../lib/toastActions";
 import { readServerAddress, type MediaServer } from "../../lib/mediaServers";
-import { BUILT_IN_HOSTS } from "../../lib/upload";
+import { BUILT_IN_HOST } from "../../lib/upload";
 import { Button } from "./Button";
 import { Switch } from "./Switch";
-
-const builtInNames = `${BUILT_IN_HOSTS.slice(0, -1).join(", ")} or ${BUILT_IN_HOSTS[BUILT_IN_HOSTS.length - 1]}`;
 
 function ServerRow({ server, first, removeId, onFirst, onRemove }: {
   server: MediaServer;
@@ -21,7 +19,7 @@ function ServerRow({ server, first, removeId, onFirst, onRemove }: {
 }) {
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border border-border text-ui rounded-lg">
-      <span className="text-text font-mono truncate flex-1 min-w-40" title={server.host}>{server.host}</span>
+      <span className="text-text font-mono break-words flex-1 min-w-40">{server.host}</span>
       {server.skipped && <span className="text-text-muted text-caption">Skipped: {server.skipped}</span>}
       {first && <span className="text-text-muted text-caption">First choice</span>}
       {onFirst && <Button variant="ghost" size="sm" onClick={onFirst} aria-label={`Make ${server.host} first`}>Make first</Button>}
@@ -38,16 +36,17 @@ function ServerRow({ server, first, removeId, onFirst, onRemove }: {
 export function MediaServersSection() {
   const pubkey = useUserStore((s) => s.pubkey);
   const canSign = useCanSign();
-  const { servers, builtInToo, listOutcome, listFor, changeServers, setBuiltInToo, loadServers } = useMediaServersStore();
+  const { servers, builtInToo, listOutcome, unconfirmed, listFor, changeServers, setBuiltInToo, checkList, loadServers } = useMediaServersStore();
   const [typed, setTyped] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const field = useRef<HTMLInputElement>(null);
 
-  const check = async (account: string) => {
+  const asking = async (read: () => Promise<void>) => {
     setChecking(true);
-    try { await loadServers(account); } finally { setChecking(false); }
+    try { await read(); } finally { setChecking(false); }
   };
+  const check = (account: string) => asking(() => loadServers(account));
   // Asked for each time this opens: another app may have changed the list since. Not while the first read is still on its way.
   useEffect(() => {
     if (!pubkey) return;
@@ -94,16 +93,16 @@ export function MediaServersSection() {
   // The first one Vega can use: an http:// server from another app may stand before it.
   const first = servers.find((s) => !s.skipped)?.url;
 
-  const toBuiltIn = `go to ${BUILT_IN_HOSTS[0]}, or to another free service if it does not take one`;
-  let where = `Files you attach ${toBuiltIn}. If you have a Blossom server, add it and they go there instead.`;
-  if (first) where = `Files you attach go to ${servers.length > 1 ? "the first server here. If it does not take one, Vega tries the next" : "your server"}.`;
-  else if (own) where = `Vega cannot upload to ${servers.length > 1 ? "any server" : "the server"} on your list, so files you attach ${builtInToo ? toBuiltIn : "are not uploaded"}. Add a server with an https address.`;
+  let where = `Files you attach go to ${BUILT_IN_HOST}. If you have a Blossom server, add it and they go there instead.`;
+  if (unconfirmed !== "no") where = "Vega kept this list from an earlier version, and none of your relays has returned it. Files you attach are not uploaded until you have checked it.";
+  else if (first) where = `Files you attach go to ${servers.length > 1 ? "the first server here. If it does not take one, Vega tries the next" : "your server"}.`;
+  else if (own) where = `Vega cannot upload to ${servers.length > 1 ? "any server" : "the server"} on your list, so files you attach ${builtInToo ? `go to ${BUILT_IN_HOST}` : "are not uploaded"}. Add a server with an https address.`;
 
   return (
     <section>
       <h3 className="text-micro font-medium uppercase tracking-widest mb-2 text-text-dim">Media uploads</h3>
       <p className="text-text-muted text-caption mb-3">
-        {where} The list is public on Nostr, so your other apps can use it too.
+        {where}{unconfirmed === "no" && " The list is public on Nostr, so your other apps can use it too."}
       </p>
 
       {(checking || listOutcome === "pending") && !own && (
@@ -114,6 +113,10 @@ export function MediaServersSection() {
           <p className="text-text-muted text-caption flex-1 min-w-48">Not all your relays answered, so servers you added in another app may be missing here.</p>
           <Button size="sm" onClick={() => void check(pubkey)}>Ask again</Button>
         </div>
+      )}
+
+      {unconfirmed === "ask" && (
+        <Button size="sm" className="mb-3" busy={checking} onClick={() => void asking(checkList)}>Check the list</Button>
       )}
 
       {own && (
@@ -163,8 +166,8 @@ export function MediaServersSection() {
             <Switch
               checked={builtInToo}
               onChange={setBuiltInToo}
-              label="Use the built-in services if my servers fail"
-              hint={`A file none of your servers takes then goes to ${builtInNames}. When this is off, the upload stops and Vega says why. This setting is for this computer.`}
+              label="Use the built-in service if my servers fail"
+              hint={`A file none of your servers takes then goes to ${BUILT_IN_HOST}. When this is off, the upload stops and Vega says why. This setting is for this computer.`}
               className="mt-3"
             />
           )}

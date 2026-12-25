@@ -47,11 +47,14 @@ export function dmHighWater(pubkey: string): number {
     return now;
   }
   const parsed = parseInt(raw, 10);
-  return Number.isFinite(parsed) ? parsed : now;
+  if (parsed <= now) return parsed;
+  // Not a time up to now: start from now, and write it down so that every poll starts from the same.
+  localStorage.setItem(key, String(now));
+  return now;
 }
 
 export function setDmHighWater(pubkey: string, ts: number): void {
-  localStorage.setItem(`${DM_HIGHWATER_KEY}:${pubkey}`, String(ts));
+  localStorage.setItem(`${DM_HIGHWATER_KEY}:${pubkey}`, String(Math.min(ts, Math.floor(Date.now() / 1000))));
 }
 
 async function getProfileName(pubkey: string): Promise<string> {
@@ -113,8 +116,10 @@ async function pollOnce(pubkey: string) {
   try {
     const zapsSince = (await dbNewestNotificationTs(pubkey, "zap")) ?? (now - 300);
     const zaps = await fetchZapsReceived(pubkey, ZAPS);
-    const newZaps = zaps.filter((e) => !existingIds.has(e.id!) && (e.created_at ?? 0) > zapsSince);
+    // The first two polls can overlap, and return the same one.
+    const newZaps = zaps.filter((e) => !existingIds.has(e.id!) && !isTaken(e.id!) && (e.created_at ?? 0) > zapsSince);
     if (newZaps.length > 0) {
+      for (const e of newZaps) take(e.id!);
       if (newZaps.length >= ZAPS) burst = true;
       dbSaveNotifications(newZaps.map((e) => JSON.stringify(e.rawEvent())), pubkey, "zap");
       // Into the store too, or the badge learns of them only at the next open or restart.
@@ -148,9 +153,13 @@ async function pollOnce(pubkey: string) {
         .filter((e) => e.kind === 3)
         .map((e) => e.pubkey)
     );
-    const newFollowers = followers.filter((e) => e.pubkey !== pubkey && !existingFollowerPubkeys.has(e.pubkey) && !isTaken(`follower:${e.pubkey}`));
+    // Taken as they are found: two relays can hold two lists of one person.
+    const newFollowers = followers.filter((e) => {
+      if (e.pubkey === pubkey || existingFollowerPubkeys.has(e.pubkey) || isTaken(`follower:${e.pubkey}`)) return false;
+      take(`follower:${e.pubkey}`);
+      return true;
+    });
     if (newFollowers.length > 0) {
-      for (const e of newFollowers) take(`follower:${e.pubkey}`);
       if (followers.length >= FOLLOWERS) { burst = true; followersFrom = followersSince; }
       dbSaveNotifications(newFollowers.map((e) => JSON.stringify(e.rawEvent())), pubkey, "follower");
       // Into the store, so the next poll's dedup by person sees them and the badge counts them
@@ -178,8 +187,10 @@ async function pollOnce(pubkey: string) {
   try {
     if (getNotificationSettings().dms) {
       const since = dmHighWater(pubkey);
-      const newDMs = await fetchNewDMs(pubkey, since, 20);
+      // Two polls can return the same message.
+      const newDMs = (await fetchNewDMs(pubkey, since, 20)).filter((e) => !isTaken(`dm:${e.id!}`));
       if (newDMs.length > 0) {
+        for (const e of newDMs) take(`dm:${e.id!}`);
         debug.log(`[notif] ${newDMs.length} new DM(s) since ${since}`);
         // The mute list is the store's only while it is this account's.
         const mutes = useMuteStore.getState();

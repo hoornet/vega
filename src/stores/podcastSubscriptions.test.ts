@@ -61,6 +61,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
   localStorage.clear();
   localStorage.setItem("wrystr_podcast_legacy_migrated", "1");
+  localStorage.setItem("wrystr_cache_version", "3");
   fetchPodcastList.mockReset();
   relaysTakeIt();
   ndk.signer = {};
@@ -307,6 +308,7 @@ describe("podcast subscriptions: a change is published on top of the relays' lis
   it("does not replace the relays' list with one show from a device that never had it", async () => {
     localStorage.clear();
     localStorage.setItem("wrystr_podcast_legacy_migrated", "1");
+    localStorage.setItem("wrystr_cache_version", "3");
     outOfReach();
     await restart();
     expect(names()).toEqual([]);
