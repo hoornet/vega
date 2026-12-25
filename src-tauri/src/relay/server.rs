@@ -296,3 +296,29 @@ fn notice(msg: &str) -> String {
 fn ok_msg(id: &str, success: bool, message: &str) -> String {
     serde_json::json!(["OK", id, success, message]).to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_naming_thousands_gets_its_events() {
+        let conn = Connection::open_in_memory().unwrap();
+        db::create_relay_tables(&conn).unwrap();
+        let author = format!("{:064x}", 4_999);
+        let event = serde_json::json!({
+            "id": "a".repeat(64), "pubkey": author, "created_at": 100, "kind": 1, "tags": [], "content": "hello", "sig": "",
+        });
+        db::store_event(&conn, &serde_json::from_value(event.clone()).unwrap(), &event.to_string()).unwrap();
+        let state = RelayState { db: Mutex::new(conn), broadcast_tx: broadcast::channel(1).0 };
+
+        let authors: Vec<String> = (0..5_000).map(|n| format!("{n:064x}")).collect();
+        let req = serde_json::json!(["REQ", "feed", { "kinds": [1, 1068], "authors": authors, "since": 1, "limit": 100 }]);
+        let answers: Vec<serde_json::Value> = handle_message(&req.to_string(), &state, &mut SubscriptionMap::new())
+            .iter()
+            .map(|m| serde_json::from_str(m).unwrap())
+            .collect();
+
+        assert_eq!(answers, [serde_json::json!(["EVENT", "feed", event]), serde_json::json!(["EOSE", "feed"])]);
+    }
+}
