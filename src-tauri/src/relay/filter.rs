@@ -150,9 +150,12 @@ fn is_any<T: Serialize>(column: &str, values: &[T], params: &mut Params) -> Stri
 
 /// An id or a pubkey is 64 characters; a shorter value is a prefix. What starts with
 /// a prefix lies between it and it followed by a `g`, the letter after the last hex
-/// digit, so both kinds are looked up through the column's index.
+/// digit, so both kinds are looked up through the column's index. A prefix that begins
+/// with another one finds nothing new and is left out, so no event is read twice.
 fn starts_with_any(column: &str, values: &[String], params: &mut Params) -> String {
-    let (whole, prefixes): (Vec<&String>, Vec<&String>) = values.iter().partition(|v| v.len() >= 64);
+    let (whole, mut prefixes): (Vec<&String>, Vec<&String>) = values.iter().partition(|v| v.len() >= 64);
+    prefixes.sort();
+    prefixes.dedup_by(|longer, kept| longer.starts_with(kept.as_str()));
     let is_whole = is_any(&format!("e.{column}"), &whole, params);
     if prefixes.is_empty() {
         return is_whole;
@@ -255,6 +258,7 @@ mod tests {
             serde_json::json!({ "authors": ["ab"] }),
             serde_json::json!({ "authors": ["ab", b] }),
             serde_json::json!({ "authors": ["a"] }),
+            serde_json::json!({ "authors": ["ac", "a", "ab", "ab"] }),
             serde_json::json!({ "authors": [""] }),
             serde_json::json!({ "authors": [] }),
             serde_json::json!({ "authors": ["AB"] }),
@@ -287,6 +291,19 @@ mod tests {
             let stored = query_events(&conn, &[f]).map(|mut ids| { ids.sort(); ids });
             assert_eq!(stored, Ok(live), "{json}");
         }
+    }
+
+    #[test]
+    fn prefixes_that_overlap_are_looked_up_once() {
+        let looked_up = |authors: &[&str]| {
+            let (_, params, _) = filter(serde_json::json!({ "authors": authors })).to_sql();
+            match params.last() {
+                Some(Value::Text(list)) => list.clone(),
+                other => panic!("not a list: {other:?}"),
+            }
+        };
+        assert_eq!(looked_up(&["ab1", "b", "ab", "ab", "ac", "ab12", "b0"]), r#"["ab","ac","b"]"#);
+        assert_eq!(looked_up(&["a", "", "f0", ""]), r#"[""]"#);
     }
 
     #[test]
